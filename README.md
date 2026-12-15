@@ -34,26 +34,55 @@ Models: LightGBM (3 seeds) and a Random Forest check.
 - Same 15-minute timing window for both classes
 - Thresholds set on benign scores at fixed FPRs (1%, 0.1%, 0.01%)
 
-## Files
+## Repository layout
 
-| File | Contents |
-|---|---|
-| `c2_pipeline.ipynb` | Full pipeline, in run order, with outputs |
-| `cells.py` | Feature extraction and RQ2 cells as a plain script |
-| `rq1_seeds.csv` | Main results, 3 seeds × 5 folds |
-| `percap_seeds.csv`, `percap_median.csv` | Recall per botnet capture |
-| `lofo_seeds.csv` | Unseen-family results, 3 seeds |
-| `rf_summary.csv` | Random Forest check |
-| `rq2_*.csv` | Latency, extraction cost and evasion (padding, jitter) |
-| `results_rq1.csv`, `per_capture_recall.csv`, `lofo_results.csv` | Initial single run (superseded) |
+```
+c2-detection/
+├── notebooks/
+│   ├── c2_pipeline.ipynb               # Full multi-view pipeline, in run order, with outputs (Colab)
+│   └── 01_eda_periodic_multiflow.ipynb # EDA of the periodic multi-flow dataset
+├── scripts/
+│   └── cells.py                        # Feature extraction and RQ2 cells as a plain script
+├── results/
+│   ├── rq1_seeds.csv                   # Main results, 3 seeds × 5 folds
+│   ├── percap_seeds.csv                # Recall per botnet capture (per seed)
+│   ├── percap_median.csv               # Recall per botnet capture (median)
+│   ├── lofo_seeds.csv                  # Unseen-family (leave-one-family-out) results, 3 seeds
+│   ├── rf_summary.csv                  # Random Forest check
+│   ├── rq2_*.csv                       # Latency, extraction cost and evasion (padding, jitter)
+│   └── initial_run/                    # Initial single run (superseded)
+├── src/c2_detection/                   # Reusable Python package (uv project)
+├── docs/                               # Problem framing and data dictionary
+├── data/                               # Local datasets — git-ignored, never committed
+├── pyproject.toml / uv.lock            # Dependencies, managed with uv
+└── README.md
+```
+
+## Setup (uv)
+
+This project is managed with [uv](https://docs.astral.sh/uv/). Python version is pinned in `.python-version`.
+
+```bash
+uv sync                      # create .venv and install all dependencies (incl. dev group)
+uv run jupyter lab           # open the notebooks locally
+uv run python scripts/cells.py
+```
+
+Add a dependency with `uv add <package>` (or `uv add --dev <package>` for tooling) so `pyproject.toml` and `uv.lock` stay in sync. Don't use `pip install` directly.
 
 ## How to run
 
-1. Open `c2_pipeline.ipynb` in Google Colab (CPU is enough).
+**Google Colab (original workflow)**
+
+1. Open `notebooks/c2_pipeline.ipynb` in Google Colab (CPU is enough).
 2. Run sections 1–6 to download the data and build the features (about 1 GB on Google Drive).
 3. After a restart, run section 7 (reload) and continue from there.
 
 Long cells save progress to Drive and resume after a disconnect.
+
+**Locally**
+
+Run `uv sync`, then open the notebook with `uv run jupyter lab`. Skip the `google.colab` Drive-mount cell and point the paths at `data/`. `scripts/cells.py` expects the intermediate parquet files (`features_v123.parquet`, `meta.parquet`, `fold.parquet`, `oof_scores.parquet`) in the working directory.
 
 ## Authors
 
