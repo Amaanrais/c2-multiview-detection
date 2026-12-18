@@ -27,6 +27,8 @@ Why each data and feature decision was made, and what evidence supports it. Entr
 | D-10 | Five folds combining benign time blocks and C2 groups | Accepted |
 | D-11 | Keep only two-sided flows, then put the client on the source side | Accepted |
 | D-12 | Analysis plan, fixed before any pipeline v2 result | Accepted |
+| D-13 | Feature implementation for pipeline v2 | Accepted |
+| D-14 | Model stage implementation; seed-dependent LightGBM settings | Open (subsampling setting needs confirmation) |
 
 ---
 
@@ -321,6 +323,41 @@ Why each data and feature decision was made, and what evidence supports it. Entr
   - Seeds: 5 (chosen) vs. 3 (cheaper, less stable).
   - Real-gain rule: fold count plus seed variation (chosen, simple to explain) vs. bootstrap confidence intervals over C2 groups (more formal, harder to explain; may be added as exploratory).
 - **Status:** Accepted (2026-12-18).
+
+### D-13 · Feature implementation for pipeline v2
+- **Decision:** V1–V3 keep the original feature definitions, with four deliberate changes:
+  1. **V1 drops `protocol`** (constant after D-05): 12 features instead of 13.
+  2. **V3 history stays inside one botnet capture or one benign block.** The original grouped by IP pair across all captures; captures that share a C2 server and lab address could then share history.
+  3. **`gap_cv` = −1 when there is no gap standard deviation.** The original divided the −1 placeholder by the mean, giving small negative values (a bug).
+  4. **Flows with identical start times in the same host pair** are all inside each other's V3 window (polars `rolling_*_by` semantics). The original counted only the tied flows earlier in file order.
+- **Also:** V1 and V2 are computed on evaluation flows only; V3 on warm-up + evaluation flows, then warm-up rows are dropped (D-08). Feature sets are selected by view name (`feature_set(cols, ["V1", "V3"])`), not by column position (the original used `cols[:13]`, `cols[13:37]`, `cols[37:]`).
+- **Evidence (equivalence check against `scripts/cells.py` on a 160k-flow sample of whole host pairs):**
+  - V1 and V2: identical up to floating-point precision (max abs difference < 1e-8).
+  - V3: `gap_prev` identical; other V3 columns differ only on rows with tied timestamps (1,084 of 160k rows, 0.7%), on `gap_cv` rows affected by change 3, and by floating-point noise in the original (relative difference ≤ 1e-5).
+- **Result (`02_pipeline_v2.ipynb` stage 2):** 5,418,620 evaluation flows (157,601 botnet, 5,261,019 benign); V1 12, V2 24, V3 7 features; no missing or infinite values.
+  - Share of evaluation flows whose host pair had an earlier flow within 15 minutes: botnet 100%, benign 85.4%. Before the warm-up (D-08), only 16.9% of benign flows even had a full 15-minute window, so this difference now reflects behaviour rather than truncated history.
+  - Empty packet lists among evaluation flows: botnet 4.2%, benign 13.0% (input to D-06).
+- **Still to document:** why these specific features, N = 10 and the 900 s window (see list below).
+- **Status:** Accepted (2026-12-18).
+
+### D-14 · Model stage implementation; seed-dependent LightGBM settings
+- **Decision (proposed):** Implement D-09, D-10, D-12 and D-06 as `src/c2_detection/models/run.py`, with one change to the inherited LightGBM settings: add **row subsampling 0.8 (every iteration) and column subsampling 0.8**, so that the 5 seeds of D-12 produce different models.
+- **Why the change is needed:** `scripts/cells.py` used `n_estimators=300, learning_rate=0.05, num_leaves=63` and no subsampling. LightGBM is then almost deterministic: on a 330k-flow sample (30k botnet, 300k benign, all 43 features), seeds 0 and 1 gave predictions differing by at most 8.6e-5; with the 0.8/0.8 subsampling the maximum difference was 8.7e-4 (measured 2026-12-18). With no seed variation, D-12 point 4.3 (gain > 2 × V1's seed SD) is satisfied by any positive difference, and the 5 seeds add nothing. Subsampling is applied identically to every feature set, so D-12's fairness rule still holds.
+- **Implementation choices:**
+
+  | Item | Choice |
+  |---|---|
+  | Experiments | `V1`, `V1+V2`, `V1+V3`, `V1+V2+V3` (D-12 confirmatory = D-06 variant A); `V1+V2_B` (no `ppi_count`); `V1_C`, `V1+V2_C` (flows with ≥ 1 data packet). 7 × 5 rounds × 5 seeds = 175 runs |
+  | Round `k` | test = fold `k`; validation = benign blocks of fold `(k+1) mod 5` (D-09 default confirmed); training = all else, including botnet of the validation fold (D-10) |
+  | Cutoff | alarm if score > cutoff; cutoff = the (⌊FPR·n⌋+1)-th highest validation benign score, so validation FPR ≤ target and ties never alarm |
+  | Seed | sets `bagging_seed` and `feature_fraction_seed`. Feature binning is built once per round and feature set and shared by all seeds, so seeds differ only in subsampling |
+  | Variant C | cutoff, training and test all on flows with ≥ 1 data packet; D-12 point 4.3 uses the seed SD of `V1_C`, not `V1` (interpretation of D-12 for a subset baseline) |
+  | Families | capture → family map copied from `notebooks/c2_pipeline.ipynb` (`config.FAMILY`) |
+  | Outputs | one JSON per run in `results/v2/runs/`; botnet test scores per run in `data/v2/scores/` (for per-family recall and RQ2) |
+
+- **Smoke test (2026-12-18; round 0, seeds 0–1, all botnet + 5% of benign, scratch output):** all 7 experiments ran in about 3 s per fit; realised FPR at the 0.1% target was 0.00085–0.00126. Round 0's test fold contains only Mirai captures (33,655 botnet flows). These numbers are a code check on a subsample, not results, and are not used for any decision.
+- **Options considered:** (a) keep the inherited settings and drop D-12 point 4.3 (rejected: changes a pre-registered rule); (b) keep the inherited settings and vary only the binning sample (rejected: variation too small to be meaningful); (c) add 0.8/0.8 subsampling (proposed).
+- **Status:** Open until the subsampling setting is confirmed; the full run waits for it.
 
 ---
 
