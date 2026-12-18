@@ -46,3 +46,5 @@ tempCodeRunnerFile.py
 # Secrets
 .pypirc
 .streamlit/secrets.toml
+
+AGENTS.md

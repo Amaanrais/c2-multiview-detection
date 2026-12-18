@@ -1,0 +1,331 @@
+# Decision log — feature engineering and evaluation
+
+Why each data and feature decision was made, and what evidence supports it. Entries feed the Methodology and Threats-to-Validity sections.
+
+**Rules**
+- One entry per decision. Never rewrite an accepted entry: if a decision changes, add a new entry and mark the old one `Superseded by D-xx`.
+- Every number must come from a notebook cell, script or dated measurement named under *Evidence*. Unknowns are `[TBD]`.
+- Status: `Accepted` (implemented), `Open` (needs a decision), `Superseded`.
+
+**Evidence sources**
+- `EDA` = `notebooks/00_eda_from_scratch.ipynb`, §2 profile tables (cell 8). Data: 160,745 botnet flows (32 captures), 2,000,000 benign flows (first 2M rows of `benign/test.csv`).
+- `PIPE` = `notebooks/c2_pipeline.ipynb`.
+
+## Summary
+
+| ID | Decision | Status |
+|---|---|---|
+| D-01 | Exclude IP addresses and ports from model features | Accepted |
+| D-02 | Drop the TLS handshake view (V4) | Accepted |
+| D-03 | Normalise the `--1` direction token to `-1` | Accepted |
+| D-04 | Exclude absolute timestamps from model features | Accepted |
+| D-05 | Keep TCP flows only; drop the `protocol` feature | Accepted |
+| D-06 | Resolve empty per-packet lists with a sensitivity analysis | Accepted (method); outcome pending |
+| D-07 | Evaluate with folds disjoint by C2 server | Accepted |
+| D-08 | Multi-block, time-stratified benign sample with warm-up | Accepted; 10 blocks × (15 + 10) min, implemented in pipeline v2 |
+| D-09 | Choose alarm thresholds on validation data, never on the test fold | Accepted |
+| D-10 | Five folds combining benign time blocks and C2 groups | Accepted |
+| D-11 | Keep only two-sided flows, then put the client on the source side | Accepted |
+| D-12 | Analysis plan, fixed before any pipeline v2 result | Accepted |
+
+---
+
+### D-01 · Exclude IP addresses and ports from model features
+- **Decision:** `SRC_IP`, `DST_IP`, `SRC_PORT`, `DST_PORT` are never model inputs. IPs are used only to group flows (V3 host pairs, fold assignment).
+- **Context:** Identifiers describe *where* a capture was recorded, not *how* C2 behaves.
+- **Options considered:** (a) raw values; (b) encoded values (hashing, well-known vs. ephemeral port); (c) exclude.
+- **Rationale:** Botnet identifiers are nearly constant, so a model could memorise them and would fail on new infrastructure.
+- **Evidence (EDA):**
+
+  | Column | Unique: botnet | Unique: benign |
+  |---|---|---|
+  | SRC_IP | 2 | 79,920 |
+  | DST_IP | 89 | 75,592 |
+  | DST_PORT | 728 | 64,377 |
+
+  Botnet source IPs are private lab addresses (example `10.0.0.112`); benign IPs are public (example `73.98.244.162`).
+  Own leakage experiment (train with ports/IPs added): `[TBD]`.
+- **Consequences / threats:** Some families use fixed ports, so a real signal may be lost. Results are a conservative lower bound.
+- **Status:** Accepted.
+
+### D-02 · Drop the TLS handshake view (V4)
+- **Decision:** The study uses V1–V3 only.
+- **Context:** The original design included a TLS view (JA3/JA4, certificates, SNI).
+- **Rationale:** The IP-flow data has no TLS columns, and port 443 is not among the top botnet destination ports.
+- **Evidence (PIPE):** §3, cell 9 (TLS fill rate and botnet port counts).
+- **Consequences / threats:** RQ1/RQ2 do not cover handshake metadata. State this in Limitations; avoid presenting the study as general "encrypted C2" detection without qualification.
+- **Status:** Accepted.
+
+### D-03 · Normalise the `--1` direction token to `-1`
+- **Decision:** `to_int()` strips repeated leading minus signs.
+- **Context:** Some `PPI_PKT_DIRECTIONS` lists contain `--1`.
+- **Options considered:** (a) keep; (b) drop affected rows; (c) normalise.
+- **Rationale:** The token appears only in botnet captures. It is an export artefact, not behaviour, and would reveal the label.
+- **Evidence (PIPE):** §3, cell 13. Number of affected rows (pipeline v2, `02_pipeline_v2.ipynb` §2): 5,555 botnet flows, 0 benign flows.
+- **Consequences / threats:** Other export differences between classes may exist; see D-05 and D-06.
+- **Status:** Accepted.
+
+### D-04 · Exclude absolute timestamps from model features
+- **Decision:** `TIME_FIRST`, `TIME_LAST` and `PPI_PKT_TIMES` are used only to derive durations and gaps (V1 `duration`, V2 inter-arrival times, V3 inter-flow gaps), never as raw values.
+- **Rationale:** The classes were recorded on different dates, so absolute time identifies the capture, not the behaviour.
+- **Evidence (EDA):** botnet example `2025-01-14 20:24:26`, benign example `2025-03-05 17:25:08`; the benign sample is one contiguous block of about 18.6 minutes.
+- **Additional note:** `PPI_PKT_TIMES` has millisecond resolution (e.g. `.017000`), while `TIME_FIRST` has microseconds. V2 inter-arrival times are therefore accurate only to about 1 ms.
+- **Status:** Accepted.
+
+### D-05 · Keep TCP flows only and drop the `protocol` feature
+- **Decision:** Filter **both classes** to `PROTOCOL == 6` (TCP) before feature extraction. Remove `protocol` from V1, because it becomes a constant.
+- **Context:** `protocol` was a V1 feature (`scripts/cells.py`, `view1`). Botnet traffic is TCP only; benign traffic contains several protocols.
+- **Options considered:** (a) keep `protocol` in V1; (b) restrict both classes to TCP; (c) drop only the `protocol` feature.
+- **Rationale:**
+  - Every non-TCP flow is trivially benign. That reflects dataset composition, not C2 behaviour.
+  - Option (c) does not remove the shortcut: in benign traffic, "both TCP flag fields are 0" identifies non-TCP flows exactly, and no botnet flow has both at 0. The model would read protocol from `tcp_flags` instead.
+  - Option (b) removes the cause, so no feature can encode protocol. It also makes low-FPR thresholds honest: with 29.3% easy benign flows, a threshold at 0.1% FPR corresponds to roughly 0.14% FPR on benign TCP traffic.
+- **Evidence (EDA, protocol counts):**
+
+  | Protocol | Botnet | Benign |
+  |---|---|---|
+  | 6 TCP | 160,745 (100%) | 1,413,660 (70.68%) |
+  | 17 UDP | 0 | 450,755 (22.54%) |
+  | 1 ICMP | 0 | 135,337 (6.77%) |
+  | 50 ESP | 0 | 237 (0.01%) |
+  | 41 IPv6-in-IPv4 | 0 | 11 |
+
+  Benign flows with `TCP_FLAGS == 0` and `TCP_FLAGS_REV == 0`: 586,340, exactly the non-TCP flows. Botnet flows with both at 0: 0.
+- **Consequences / threats:**
+  - Benign sample shrinks from 2,000,000 to 1,413,660 flows (imbalance about 1 : 8.8).
+  - Benign folds (5 contiguous blocks of 400,000) must be rebuilt on the filtered data.
+  - All RQ1/RQ2 results must be rerun; earlier results are somewhat optimistic.
+  - Scope narrows to TCP-based C2. The dataset contains no non-TCP C2, so this is stated in Limitations rather than lost coverage.
+  - After filtering, `tcp_flags` / `tcp_flags_rev` no longer encode protocol and remain valid behavioural features.
+- **Implementation:** pipeline v2 data loading (`src/c2_detection/data/filters.py`, `keep_tcp`), before features and fold assignment. The EDA notebook still shows all protocols (by design: it documents the raw data).
+- **Status:** Accepted (2026-12-18).
+
+### D-06 · Resolve empty per-packet lists with a sensitivity analysis
+- **Decision:** Do not pick a handling method up front. Characterise the empty flows, then run V2 under three variants and let the result decide (procedure below).
+- **Context:** An empty list (`[]`) means the flow had no data-carrying packets (e.g. SYN with no answer, handshake only, ACK-only records). All four `PPI_*` columns are empty for the same flows. There are no nulls in the data. The current `view2` fills all V2 features with 0 and sets `ppi_count = 0`, so emptiness is exposed to the model directly.
+- **Why this is uncertain:** The empty rate differs between classes. The difference may be **behaviour** (e.g. bots retrying an unreachable C2 server → legitimate signal) or **collection** (e.g. the benign backbone probe recording one side of a conversation → shortcut). The data inspected so far cannot tell these apart.
+- **Evidence so far (EDA, all protocols):** empty lists in 7,858 botnet flows (4.9%) vs. 245,426 benign flows (12.3%). After D-05 and D-11 (pipeline v2 evaluation flows, `02_pipeline_v2.ipynb` §2): botnet 4.2%, benign 13.0%. The gap remains, so the sensitivity analysis is still needed.
+- **Procedure:**
+  1. **Characterise (EDA, TCP only):** per class, for empty flows: TCP flag patterns (SYN-only, RST, FIN), packet counts, and share of one-sided records (`PACKETS_REV == 0`). Mostly one-sided benign records point to a collection artefact; mostly failed SYN retries in botnet point to behaviour.
+  2. **Measure (pipeline v2):** run V1 and V1+V2 under three variants on the same folds:
+
+     | Variant | Handling |
+     |---|---|
+     | A | current: zero-filled V2 features plus `ppi_count` |
+     | B | zero-filled V2 features, `ppi_count` removed |
+     | C | V2 trained and evaluated only on flows with ≥1 data packet |
+
+  3. **Decision rule:** if V2's gain over V1 (recall at 0.1% and 0.01% FPR, PR-AUC) is similar across A, B and C, keep A and report the check. If the gain shrinks substantially in B or C, emptiness was driving V2: adopt C as the main setting and report A as a comparison. "Substantially" is defined in D-12 (point 5): the gain no longer meets D-12's real-gain rule, or falls to less than half of its value in variant A.
+- **Consequences / threats:** Variant C compares views on a subset of flows; report the subset size per class. The threshold for "substantially" must be fixed before seeing results to avoid choosing the variant that looks best.
+- **Outcome:** `[TBD]` — record the chosen variant in a new entry that supersedes this one.
+- **Status:** Accepted (method, 2026-12-18); outcome pending.
+
+### D-07 · Evaluate with folds disjoint by C2 server
+- **Decision:** Whole C2-server groups (27 groups) are assigned to folds; benign flows are split into 5 contiguous time blocks of 400,000.
+- **Rationale:** Botnet flows are highly repetitive, so a random split would let the model memorise templates seen in training. Several captures share a C2 server, so splitting by capture alone is not enough.
+- **Evidence (EDA):** distinct values, botnet vs. benign: `PACKETS` 59 vs. 9,710; `BYTES` 794 vs. 100,160; `PPI_PKT_LENGTHS` 2,444 vs. 785,598. Fold construction: PIPE §5.
+- **Consequences / threats:** ROC-AUC is near-perfect for every view, so low-FPR recall and unseen-family results carry the comparison.
+- **Status:** Accepted.
+
+### D-08 · Replace the 2M-row benign block with a multi-block, time-stratified benign sample
+- **Decision:** Stop using "the first 2,000,000 rows of `benign/test.csv`". Build the benign set from **several time blocks spread across the capture period**, with a **warm-up period** in every block and **whole blocks as fold units**. Fix the parameters below before running pipeline v2.
+- **Context:** The 2M figure was a convenience choice (the full `benign/test.csv` is about 29 GB), not a methodological one. No record explains why 2M.
+- **Problems with the current sample (evidence, EDA, TCP only after D-05):**
+  1. **One time window.** 1,413,660 TCP flows covering **18.6 minutes** of one afternoon (2025-03-05 17:19:51 → 17:38:29). Botnet captures span **1.2 h to 166.9 h (median 25.3 h)** across 32 captures. Benign shows no time-of-day variation.
+  2. **V3 is biased in favour of botnet.** V3 uses a 15-minute look-back. Only **239,565 benign TCP flows (16.9%)** start at least 15 minutes after the block begins, so 83% of benign flows have a truncated history. Botnet captures are long, so almost all botnet flows have a full window. V3's measured gain may partly reflect this asymmetry, not C2 timing.
+  3. **Low-FPR thresholds rest on few flows.** With 5 folds, each test fold has about 283k benign TCP flows; at 0.01% FPR the threshold is decided by about 28 flows, which is a noisy estimate.
+  4. **Folds are short.** 5 contiguous benign blocks of ~3.7 minutes each; train and test benign come from minutes of the same afternoon.
+- **Design (good-practice principles applied):**
+
+  | Principle | Design choice |
+  |---|---|
+  | Representative sampling | `K` blocks spread over the available time range, stratified by time of day (morning, afternoon, evening; night is not in the data) |
+  | Equal observation conditions for both classes | Each block lasts `warm-up + evaluation` minutes. The first 15 min (= V3 look-back) is **warm-up**: used only to compute V3 history, never scored. Apply the same warm-up to the start of each botnet capture. |
+  | No temporal leakage | Whole benign blocks are assigned to folds; a block is never split between train and test |
+  | Sample size from a stated requirement | Size the benign set so the strictest reported FPR has at least `M` expected false positives per test fold (`n_benign_per_fold × FPR ≥ M`). If unaffordable, report that FPR level with a bootstrap confidence interval or drop it. |
+  | Check rather than assume | Learning-curve check: grow the benign set and confirm low-FPR recall stabilises. Report per-block protocol mix and flow rate to show the blocks differ. |
+  | Reproducibility | Block start times and seeds fixed in the pipeline v2 config and recorded here |
+
+- **Benign time coverage (measured 2026-12-18):** the dataset page (Zenodo 16753890) states only that flows are split "chronologically into training and test parts (about 70:30)"; it gives no dates. Measured with one streaming pass over `benign.tar.gz` (`scripts/benign_time_profile.py` → `data/ip-flow-data/benign_minute_counts.csv`, flows counted per minute of `TIME_FIRST` and per protocol):
+
+  | File | Flows | `TIME_FIRST` range | Span | TCP share | Flows per hour (min / median / max) |
+  |---|---|---|---|---|---|
+  | `benign/train.csv` | 132,683,119 | 2025-03-05 07:34 → 17:26 | 9 h 52 min | 74.0% | 4.2M / 11.9M / 19.0M |
+  | `benign/test.csv` | 61,467,627 | 2025-03-05 17:19 → 23:59 | 6 h 40 min | 71.2% | 5.9M / 9.7M / 10.2M |
+
+  - All benign traffic is from **one day, 07:34–23:59**. There is no night-time traffic (00:00–07:34) and no second day. No minute inside either range is missing.
+  - Row counts match the Zenodo figures exactly (194,150,746 flows in total).
+  - **Edges are incomplete.** Flows per minute ramp up at the start and fall at the end of the day. Inferred cause (not documented): rows are assigned by export (end) time, so flows still open at a cut are recorded elsewhere or not at all.
+
+    | Edge | Minutes | Evidence (all flows per minute) | Complete data elsewhere? |
+    |---|---|---|---|
+    | Start of day | 07:34–07:38 | 886 → 52,001, then ~219k–283k from 07:39 | No: before the capture started |
+    | Train/test boundary | 17:19–17:26 | `test.csv` alone: 1 → 163,457. `train.csv` + `test.csv` combined: flat 162,697–172,802 | **Yes: the missing flows are in `train.csv`** |
+    | End of day | 23:57–23:59 | 96,452 → 64,783 → 5,927 (normal ~110k–117k) | No: after the capture ended |
+
+  - **Rules for block selection:** (1) pool both files, which makes the train/test boundary complete; (2) use only 07:39–23:56 (start and end edges excluded); (3) do not take a block from a single file across 17:19–17:26.
+  - The current 2M sample (17:19–17:38) is the first 18.6 minutes of `test.csv` alone, so its first ~6 minutes are missing most of their flows (e.g. 17:21: 12,144 in `test.csv` vs. 171,564 when both files are combined).
+  - Traffic rate varies about 4× over the day (peak 08:00–10:00), so blocks from different hours are genuinely different conditions.
+  - TCP flows per minute: about 109k in `test.csv`, about 165k in `train.csv`. Even a 5-minute evaluation window gives roughly 0.5–0.8M TCP flows.
+- **Parameters:**
+  - **Pool both benign files** into one time range, usable 07:39–23:56. The dataset's own train/test split is not used; folds come from blocks. *Accepted 2026-12-18.*
+  - **Starting design: 10 blocks × (15 min warm-up + 5 min evaluation)**, 2 blocks per fold. The final size comes from the learning-curve check. *Accepted 2026-12-18.*
+  - Time-of-day strata available: morning (07:39–12:00), afternoon (12:00–17:19), evening (17:26–23:56). Night is not available: state as a limitation.
+  - Check: 2 blocks × 5 min × ~110k–165k TCP flows per minute ≈ 1.1–1.6M benign TCP flows per test fold, which meets `M = 50` at 0.01% FPR (≥ 500k needed). **Revised by D-11:** keeping only two-sided flows (~40% of benign) reduces this to roughly 0.45–0.65M, borderline; the evaluation window may need to grow to about 10 minutes.
+  - **Block start times and fold assignment (set in `src/c2_detection/config.py`, 2026-12-18).** Each fold pairs two different times of day; warm-up starts at the time shown:
+
+    | Fold | Block 1 | Block 2 | Validation in round |
+    |---|---|---|---|
+    | 0 | 07:45 morning | 17:45 evening | 1 |
+    | 1 | 09:25 morning | 19:25 evening | 2 |
+    | 2 | 11:05 morning | 14:25 afternoon | 3 |
+    | 3 | 12:45 afternoon | 21:05 evening | 4 |
+    | 4 | 16:05 afternoon | 22:45 evening | 0 |
+
+  - **Evaluation window raised from 5 to 10 minutes.** With 5 minutes, folds 3 and 4 had 459,235 and 444,532 benign evaluation flows, below the 500,000 needed for `M = 50` at 0.01% FPR. With 10 minutes every fold passes: 1,204,073 / 1,250,679 / 1,027,298 / 919,251 / 859,718 (fold 0–4). Blocks are extracted with 10 evaluation minutes, so no re-extraction was needed.
+  - `M = 50` is kept as proposed.
+- **Options considered:** (a) keep the 2M block (rejected: problems 1–4); (b) one longer contiguous block (fixes problem 2 only); (c) random flow-level sample over the whole file (breaks V3, which needs consecutive flows); (d) multiple time blocks with warm-up (chosen).
+- **Consequences / threats:**
+  - Extraction requires a streaming pass over the full benign file to reach later blocks; compute cost `[TBD]`.
+  - All RQ1/RQ2 results must be rerun; V3's reported gain may shrink.
+  - Benign traffic still comes from one network (CESNET backbone); multiple blocks improve time coverage, not network diversity. State in Limitations.
+- **Status:** Accepted (design, 2026-12-18); parameters pending.
+
+### D-09 · Choose alarm thresholds on validation data, never on the test fold
+- **Decision:** The alarm cutoff for each target false-positive rate (1%, 0.1%, 0.01%) is chosen on **validation benign flows taken from the training side**, then frozen and applied unchanged to the test fold.
+- **Context (the problem):** A model gives each flow a risk score; flows above the cutoff raise an alarm. The current pipeline picks the cutoff from the benign flows of the **test fold** and then reports performance on those same flows (`scripts/cells.py`: Cell 2 uses `oof.loc[(meta.label == 0) & (fold == k), name].quantile(0.999)`; Cell 6 uses `np.quantile(... feats.loc[ben_k, cs] ...)` with `ben_k` = benign flows of test fold `k`). This is like setting the grading rule after seeing the exam answers: the false-positive rate is exactly on target by construction, and detection results look somewhat better than they would on new traffic.
+- **Rule, per outer fold `k`:**
+  1. **Split:** the 4 non-test folds form the training side. The benign blocks of one of them (proposed: fold `(k + 1) mod 5`) are held out as **validation** and not used for training.
+  2. **Train** the model on the remaining training data.
+  3. **Choose the cutoff:** score the validation benign flows; the cutoff for a target FPR is the matching quantile (e.g. the 99.9th percentile for 0.1% FPR).
+  4. **Freeze** the cutoff.
+  5. **Test:** apply it to fold `k` and report both the **recall** (share of botnet flows caught) and the **realised FPR** (share of test benign flows flagged).
+- **Why report the realised FPR:** validation and test blocks come from different times of day, so the realised FPR can differ from the target. That gap is a real operational effect (the alarm rate drifts over the day) and is reported, not corrected.
+- **Sample-size check:** validation = 2 benign blocks × 5 min ≈ 1.1–1.6M TCP flows, so the 0.01% cutoff rests on more than 100 flows (meets `M = 50` from D-08).
+- **Consequences / threats:**
+  - Each model trains on slightly less benign data (3 of 4 training folds' benign blocks).
+  - All results based on test-fold thresholds (RQ1 low-FPR recall, RQ2 time-to-first-alert and evasion) must be recomputed. Earlier numbers are reported as optimistic, if at all.
+  - Threshold-free metrics (ROC-AUC, PR-AUC) are unaffected by this rule.
+- **Status:** Accepted (2026-12-18). Validation-fold choice `(k + 1) mod 5` is a proposed default, to confirm when building pipeline v2.
+
+### D-10 · Five folds combining benign time blocks and C2 groups
+- **Decision:** Evaluation uses **5 folds**. Each fold holds out **2 whole benign blocks from different times of day** (D-08) and **5–6 whole C2 groups** (D-07). Five rounds rotate the folds: in round `k`, fold `k` is the test fold, the benign blocks of fold `(k + 1) mod 5` are the validation set for choosing the cutoff (D-09), and everything else is training data.
+
+  ![How the 5-fold evaluation works](figures/d10_fold_design.webp)
+
+- **Context:** Benign traffic is grouped by time block and botnet traffic by C2 server. Each fold needs a rule for holding out groups from both at once, with every group kept whole so the model is always tested on time periods and servers it did not train on.
+- **Rules:**
+
+  | Element | Rule |
+  |---|---|
+  | Number of folds | 5 |
+  | Benign per fold | 2 blocks from different times of day (morning / afternoon / evening) |
+  | Botnet per fold | 5–6 whole C2 groups; keep the current assignment (largest groups first, each to the fold with the fewest botnet flows) |
+  | Pairing of blocks and C2 groups within a fold | Arbitrary: a fold only guarantees that its contents were unseen during training |
+  | Training data in round `k` | Botnet: C2 groups of the 4 other folds. Benign: blocks of the 3 folds that are neither test nor validation. |
+  | Warm-up | The first 15 min of every benign block and every botnet capture is used only to build V3 history; never trained on or scored |
+  | Reported with results | Malware-family mix of each test fold |
+
+- **Options considered:**
+
+  | Folds | Good | Bad |
+  |---|---|---|
+  | 3 | Large test sets | Only 3 results; hard to tell whether a gain is real |
+  | **5 (chosen)** | Balanced size and number of tests; same as the current pipeline, so old and new results compare directly | Folds differ in difficulty, so results vary between folds |
+  | 27 (one C2 group each) | Per-server results | Very few botnet flows per test; 27 × seeds × feature sets is expensive |
+
+  The number of folds is a judgement call; everything else follows from D-07, D-08 and D-09.
+- **Evidence:**
+  - Current C2-group assignment (`c2_pipeline.ipynb` §5): 27 C2 groups, 31,557–34,073 botnet flows per fold (before the TCP filter and warm-up; all botnet flows are TCP, so D-05 does not change these counts).
+  - Warm-up cost (measured 2026-12-18): 1,924 of 160,745 botnet flows (1.2%) fall in the first 15 min of their capture. Small captures lose more, e.g. `30-u11_8` 16 of 75 flows (21%), `12-u7_4` 20 of 126 (16%).
+- **Scope:** These folds measure detection of **new C2 servers from known families**: a family usually appears in training through other servers. Detection of **unseen families** is a separate experiment (leave-one-family-out, `c2_pipeline.ipynb` §10).
+- **Consequences / threats:**
+  - Folds are balanced by botnet flow count, not by family, so one fold may be dominated by one family; hence the family mix is reported.
+  - The warm-up removes a larger share of very small captures; mention in Limitations.
+- **Status:** Accepted (2026-12-18).
+
+### D-11 · Keep only two-sided flows, then put the client on the source side
+- **Decision:**
+  1. Keep only flows with traffic in **both directions** (`PACKETS_REV > 0`) in both classes.
+  2. For the remaining flows, **orient each flow client → server**: if `SRC_PORT < 1024` and `DST_PORT >= 1024`, swap source and destination (IPs, ports, packet and byte counts, TCP flags, and the sign of every `PPI_PKT_DIRECTIONS` value).
+  Both steps run in data loading, after the TCP filter (D-05) and before feature extraction and fold assignment.
+- **Context:** The direction sign (+1/−1) is relative to whichever side the probe saw first. For V1 ratios and V2 signed lengths to mean the same thing in both classes, the source must be the same role (the client) in both.
+- **Evidence (measured 2026-12-18; TCP flows; botnet: all 160,745; benign: current 2M sample, 1,413,660 TCP flows):**
+
+  Orientation, by port numbers (a port below 1024 marks the server side):
+
+  | Orientation | Botnet | Benign |
+  |---|---|---|
+  | Client is source (`DST_PORT < 1024`, `SRC_PORT >= 1024`) | 12.7% | 55.8% |
+  | Server is source (`SRC_PORT < 1024`, `DST_PORT >= 1024`) | 0% | 25.9% |
+  | Both ports ≥ 1024 (ports cannot tell) | 87.3% | 18.2% |
+
+  - Botnet: the source is the infected lab host (`10.x`) in 100% of flows, so botnet flows are always bot → C2.
+  - Benign: `SRC_PORT = 443` in 20.5% of flows.
+
+  One-sided flows (`PACKETS_REV = 0`):
+
+  | | Botnet | Benign |
+  |---|---|---|
+  | One-sided flows | 0.8% | 59.7% |
+  | Benign, excluding the incomplete first minutes (from 17:26) | — | 60.0% |
+  | Among benign "server is source" flows | — | 89.9% |
+
+  - One-sided benign flows are full conversations seen from one side, not tiny failed connections: median 10 packets vs. 11 for two-sided flows.
+  - Inferred cause (not documented): asymmetric routing on the backbone, so the probe sees only one direction of many connections. The botnet lab sees both directions.
+- **Why this is a shortcut:** "no reverse traffic → benign" is correct for about 60% of benign flows and almost no botnet flows, and it is not C2 behaviour. It reaches every view: V1 (`pkts_rev`, `bytes_rev`, ratios, `tcp_flags_rev`) and V2 (all directions +1, zero direction changes). It may explain much of the near-perfect ROC-AUC reported so far.
+- **Options considered:**
+  - (a) Keep all flows (rejected: shortcut stays).
+  - (b) Drop reverse-direction features only (rejected: one-sidedness still leaks through V2 directions and direction changes, as with `protocol` in D-05).
+  - (c) Keep two-sided flows only, then orient client → server (chosen).
+- **Consequences / threats:**
+  - Botnet keeps 99.2% of flows; benign keeps about 40%.
+  - D-08 sizing: 2 blocks × 5 min then gives roughly 0.45–0.65M benign flows per test fold, borderline for `M = 50` at 0.01% FPR (≥ 500k needed). The evaluation window may need to grow to about 10 minutes; confirm with the learning-curve check.
+  - Flipped to client-as-source in pipeline v2: 830,232 of 13,161,602 two-sided benign flows (6.3%); 0 botnet flows.
+  - **Recheck on the D-08 blocks (pipeline v2):** one-sided share per block is 59.9%–70.4% (overall 64.0%) across all 10 blocks, so the one-sided problem holds at every time of day. Botnet: 0.76%.
+  - For flows where both ports are ≥ 1024 (benign 18.2%, botnet 87.3%), ports cannot tell which side is the client. Botnet orientation is known (lab host = client); for benign these flows are left as recorded. Residual risk: state in Limitations.
+  - The study then covers connections visible in both directions; detection on one-sided (asymmetric) traffic is out of scope. State in Limitations.
+  - Results so far were computed with one-sided flows included and must be rerun.
+  - D-06 (empty packet lists) must be re-measured after this filter.
+- **Status:** Accepted (2026-12-18).
+
+### D-12 · Analysis plan, fixed before any pipeline v2 result
+- **Decision:** v2 results are judged only by the rules below, written down before any v2 result exists. Changing a rule after seeing results requires a new entry that says so.
+- **Why:** Without fixed rules it is easy, even unintentionally, to choose the metric, setting or comparison that looks best after the fact.
+- **1. Main metric (decides RQ1):** recall at **0.1% target FPR**, with the cutoff chosen on validation benign flows (D-09), on two-sided TCP flows (D-05, D-11). The **realised FPR** on the test fold is always reported next to it.
+  - Not 0.01%: after D-11 it rests on about 50 benign flows per fold, too few to decide on.
+- **Secondary metrics (reported, not used to decide):** recall at 1% and 0.01% FPR, PR-AUC, ROC-AUC, recall per malware family, and the RQ2 measures (observation latency, extraction cost and state, evasion robustness).
+- **2. Comparisons that count (confirmatory), all against the V1 baseline:**
+
+  | Comparison | Question |
+  |---|---|
+  | V1 vs. V1+V2 | Do within-flow packet sequences add value? |
+  | V1 vs. V1+V3 | Does multi-flow timing add value? |
+  | V1 vs. V1+V2+V3 | Do all views together add value? |
+
+  Any other analysis (V2 or V3 alone, other combinations, analyses added after seeing results) is labelled **exploratory**.
+- **3. Fairness rules:**
+  - Same model (LightGBM) with the **same fixed hyperparameters** for every feature set; no tuning. A gain is then attributable to the view, not to tuning.
+  - Same folds (D-10), same flows, and same seeds for every feature set.
+  - **5 seeds** per feature set and fold.
+- **4. When a gain is real:** for each fold, compute the difference *(feature set − V1)* in the main metric, averaged over the 5 seeds. A gain is **real** only if:
+  1. the mean difference over the 5 folds is positive, **and**
+  2. the difference is positive in **at least 4 of 5 folds**, **and**
+  3. the mean difference is larger than **twice the seed-to-seed standard deviation of V1** (standard deviation across seeds within a fold, averaged over folds).
+
+  Otherwise the result is reported as "no clear gain". A loss is judged by the same rule with the sign reversed.
+- **5. D-06 threshold:** V2's gain "shrinks substantially" in variant B or C if it no longer meets the rule in point 4, or falls to less than half of its value in variant A.
+- **6. Reporting rule:** every result defined here is reported, including unfavourable ones.
+- **Options considered:**
+  - Main metric: recall at 0.1% FPR (chosen) vs. PR-AUC (needs no cutoff but is less operational).
+  - Seeds: 5 (chosen) vs. 3 (cheaper, less stable).
+  - Real-gain rule: fold count plus seed variation (chosen, simple to explain) vs. bootstrap confidence intervals over C2 groups (more formal, harder to explain; may be added as exploratory).
+- **Status:** Accepted (2026-12-18).
+
+---
+
+## Decisions still to document
+- Why these specific V1 (13), V2 (24) and V3 (7) features.
+- V2 uses the first N = 10 data packets: why 10.
+- V3 look-back of 900 s: why this window.
+- TCP flags kept in V1; result of the `V1-noflags` ablation.
