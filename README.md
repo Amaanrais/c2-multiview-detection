@@ -16,6 +16,8 @@ Models: LightGBM (3 seeds) and a Random Forest check.
 
 ## Key findings
 
+> These findings come from the first pipeline (`notebooks/c2_pipeline.ipynb`). It read some packet directions the wrong way round, so its V2 results are affected. The corrected v2 results are in [`docs/decision_log.md`](docs/decision_log.md) (D-17, D-18).
+
 - ROC-AUC is near-perfect for every view (0.997–0.999), so it can't tell them apart.
 - At strict false-positive rates, **timing (V3) helps**: recall at 0.01% FPR rises from 0.77 to 0.91.
 - **Packet sequences (V2) hurt on average** and make results unstable across seeds.
@@ -30,7 +32,7 @@ Models: LightGBM (3 seeds) and a Random Forest check.
 
 - Folds disjoint by **C2 server**, not just by capture
 - No IP or port features, no fitted preprocessing
-- Malformed `--1` direction tokens (botnet only) normalised
+- Direction token `--1` (botnet only) read as `+1` in pipeline v2, checked against the raw PCAPs (D-17)
 - Same 15-minute timing window for both classes
 - Thresholds set on benign scores at fixed FPRs (1%, 0.1%, 0.01%)
 

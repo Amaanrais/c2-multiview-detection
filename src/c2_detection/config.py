@@ -40,6 +40,7 @@ FEATURE_COLUMNS = OUT / "feature_columns.json"
 # ---- stage 3: models (D-09, D-12, D-06)
 RESULTS = ROOT / "results" / "v2"                        # per-run metrics (small, tracked)
 SCORES = OUT / "scores"                                  # botnet test scores per run (large, not tracked)
+MODELS = OUT / "models"                                  # one LightGBM text file per run (large, not tracked)
 TARGET_FPRS = [0.01, 0.001, 0.0001]                      # D-09
 MAIN_FPR = 0.001                                         # D-12 point 1
 
