@@ -20,7 +20,7 @@ Why each data and feature decision was made, and what evidence supports it. Entr
 | D-03 | Normalise the `--1` direction token to `-1` | Accepted |
 | D-04 | Exclude absolute timestamps from model features | Accepted |
 | D-05 | Keep TCP flows only; drop the `protocol` feature | Accepted |
-| D-06 | Resolve empty per-packet lists with a sensitivity analysis | Accepted (method); outcome pending |
+| D-06 | Resolve empty per-packet lists with a sensitivity analysis | Superseded by D-15 (outcome recorded there) |
 | D-07 | Evaluate with folds disjoint by C2 server | Accepted |
 | D-08 | Multi-block, time-stratified benign sample with warm-up | Accepted; 10 blocks × (15 + 10) min, implemented in pipeline v2 |
 | D-09 | Choose alarm thresholds on validation data, never on the test fold | Accepted |
@@ -28,7 +28,9 @@ Why each data and feature decision was made, and what evidence supports it. Entr
 | D-11 | Keep only two-sided flows, then put the client on the source side | Accepted |
 | D-12 | Analysis plan, fixed before any pipeline v2 result | Accepted |
 | D-13 | Feature implementation for pipeline v2 | Accepted |
-| D-14 | Model stage implementation; seed-dependent LightGBM settings | Open (subsampling setting needs confirmation) |
+| D-14 | Model stage implementation; seed-dependent LightGBM settings | Accepted |
+| D-15 | Results of the D-12 analysis plan; D-06 outcome | Accepted |
+| D-16 | Exploratory bootstrap over C2 groups | Accepted (exploratory) |
 
 ---
 
@@ -120,7 +122,7 @@ Why each data and feature decision was made, and what evidence supports it. Entr
   3. **Decision rule:** if V2's gain over V1 (recall at 0.1% and 0.01% FPR, PR-AUC) is similar across A, B and C, keep A and report the check. If the gain shrinks substantially in B or C, emptiness was driving V2: adopt C as the main setting and report A as a comparison. "Substantially" is defined in D-12 (point 5): the gain no longer meets D-12's real-gain rule, or falls to less than half of its value in variant A.
 - **Consequences / threats:** Variant C compares views on a subset of flows; report the subset size per class. The threshold for "substantially" must be fixed before seeing results to avoid choosing the variant that looks best.
 - **Outcome:** `[TBD]` — record the chosen variant in a new entry that supersedes this one.
-- **Status:** Accepted (method, 2026-12-18); outcome pending.
+- **Status:** Superseded by D-15 (2026-12-23), which records the outcome. The method above was applied unchanged.
 
 ### D-07 · Evaluate with folds disjoint by C2 server
 - **Decision:** Whole C2-server groups (27 groups) are assigned to folds; benign flows are split into 5 contiguous time blocks of 400,000.
@@ -341,7 +343,7 @@ Why each data and feature decision was made, and what evidence supports it. Entr
 - **Status:** Accepted (2026-12-18).
 
 ### D-14 · Model stage implementation; seed-dependent LightGBM settings
-- **Decision (proposed):** Implement D-09, D-10, D-12 and D-06 as `src/c2_detection/models/run.py`, with one change to the inherited LightGBM settings: add **row subsampling 0.8 (every iteration) and column subsampling 0.8**, so that the 5 seeds of D-12 produce different models.
+- **Decision:** Implement D-09, D-10, D-12 and D-06 as `src/c2_detection/models/run.py`, with one change to the inherited LightGBM settings: add **row subsampling 0.8 (every iteration) and column subsampling 0.8**, so that the 5 seeds of D-12 produce different models.
 - **Why the change is needed:** `scripts/cells.py` used `n_estimators=300, learning_rate=0.05, num_leaves=63` and no subsampling. LightGBM is then almost deterministic: on a 330k-flow sample (30k botnet, 300k benign, all 43 features), seeds 0 and 1 gave predictions differing by at most 8.6e-5; with the 0.8/0.8 subsampling the maximum difference was 8.7e-4 (measured 2026-12-18). With no seed variation, D-12 point 4.3 (gain > 2 × V1's seed SD) is satisfied by any positive difference, and the 5 seeds add nothing. Subsampling is applied identically to every feature set, so D-12's fairness rule still holds.
 - **Implementation choices:**
 
@@ -356,8 +358,75 @@ Why each data and feature decision was made, and what evidence supports it. Entr
   | Outputs | one JSON per run in `results/v2/runs/`; botnet test scores per run in `data/v2/scores/` (for per-family recall and RQ2) |
 
 - **Smoke test (2026-12-18; round 0, seeds 0–1, all botnet + 5% of benign, scratch output):** all 7 experiments ran in about 3 s per fit; realised FPR at the 0.1% target was 0.00085–0.00126. Round 0's test fold contains only Mirai captures (33,655 botnet flows). These numbers are a code check on a subsample, not results, and are not used for any decision.
-- **Options considered:** (a) keep the inherited settings and drop D-12 point 4.3 (rejected: changes a pre-registered rule); (b) keep the inherited settings and vary only the binning sample (rejected: variation too small to be meaningful); (c) add 0.8/0.8 subsampling (proposed).
-- **Status:** Open until the subsampling setting is confirmed; the full run waits for it.
+- **Options considered:** (a) keep the inherited settings and drop D-12 point 4.3 (rejected: changes a pre-registered rule); (b) keep the inherited settings and vary only the binning sample (rejected: variation too small to be meaningful); (c) add 0.8/0.8 subsampling (chosen).
+- **Sampling check before the full run (2026-12-22, LightGBM 4.7.0, 5% benign sample):**
+  - `bagging_freq=1` is required: with the default 0, `bagging_fraction=0.8` alone gave identical predictions for seeds 0 and 1.
+  - Trees of V1, V2, V3, V1+V2, V1+V3 and V1+V2+V3 each used 80.0% of the training rows. All read the same `config.LGBM_PARAMS`; the same seed reproduced identical predictions.
+  - Every run now verifies the row share from its fitted trees and stops if bagging is inactive. It stores the settings and the share in its JSON, and `collect()` refuses to combine runs made with different settings.
+  - Column subsampling is the same *fraction* (0.8) for every feature set, so the number of columns per tree grows with the feature set.
+- **Limitation:** seed-to-seed variation stays small even with subsampling (330k-flow sample, 300 trees, in-sample: maximum prediction difference 1.7e-3, mean 4e-8). D-12 point 4.3 is therefore a weak filter, and the 4-of-5-folds rule carries most of the weight. Seed SD measures training randomness, not generalisation to unseen C2 servers. A bootstrap over C2 groups will be added as an **exploratory** analysis (allowed by D-12); it does not change the verdict rule.
+- **Status:** Accepted (2026-12-22), before any full v2 run.
+
+### D-15 · Results of the D-12 analysis plan; D-06 outcome
+- **Decision:** Report the verdicts below exactly as the D-12 rules give them, together with the capture-level caveat. Keep D-06 variant A as the main setting and report B and C next to it.
+- **Evidence:** `02_pipeline_v2.ipynb` stage 3; `results/v2/runs/` (175 of 175 runs, 2026-12-22; row share 0.800 in every run).
+- **Confirmatory result (recall at 0.1% target FPR, mean over 5 folds and 5 seeds; V1's seed SD 0.0013, threshold 0.0027):**
+
+  | Feature set | Recall | Realised FPR | Difference vs. V1 | Folds positive | Verdict (D-12) |
+  |---|---|---|---|---|---|
+  | V1 | 0.9018 | 0.00104 | – | – | baseline |
+  | V1+V2 | 0.8527 | 0.00095 | −0.0491 | 3 of 5 | no clear gain |
+  | V1+V3 | 0.9161 | 0.00097 | +0.0143 | 5 of 5 | **real gain** |
+  | V1+V2+V3 | 0.9325 | 0.00098 | +0.0306 | 4 of 5 | **real gain** |
+
+- **Difference vs. V1 per fold:**
+
+  | Fold | V1 recall | V1+V2 | V1+V3 | V1+V2+V3 |
+  |---|---|---|---|---|
+  | 0 | 0.9988 | −0.5127 | +0.0012 | −0.1165 |
+  | 1 | 0.9988 | +0.0010 | +0.0011 | +0.0010 |
+  | 2 | 0.9914 | +0.0050 | +0.0050 | +0.0055 |
+  | 3 | 0.7836 | −0.0018 | +0.0003 | +0.0013 |
+  | 4 | 0.7367 | +0.2630 | +0.0636 | +0.2619 |
+
+- **Secondary metrics (mean over folds):**
+
+  | Feature set | Recall at 1% FPR | Recall at 0.01% FPR | PR-AUC | ROC-AUC |
+  |---|---|---|---|---|
+  | V1 | 0.9040 | 0.7601 | 0.9456 | 0.9906 |
+  | V1+V2 | 0.9190 | 0.7524 | 0.9350 | 0.9913 |
+  | V1+V3 | 0.9589 | 0.9007 | 0.9722 | 0.9970 |
+  | V1+V2+V3 | 0.9602 | 0.7732 | 0.9704 | 0.9979 |
+
+- **D-06 outcome:** V2's difference is −0.0491 in A, −0.0594 in B and +0.0578 in C (C: 4 of 5 folds positive, but below 2 × the seed SD of `V1_C`, 0.1790). No variant shows a real gain, so there is no V2 gain that emptiness could explain, and the D-06 rule does not select a variant. A stays the main setting because it is the one D-12's confirmatory comparisons use.
+- **Exploratory, capture level (seed-averaged recall):**
+  - Capture `1-u4` (Gafgyt, 8,272 flows, fold 4) drives both gains: V1 0.000, V1+V3 0.251, V1+V2 and V1+V2+V3 1.000.
+  - V1+V3 is unstable on fold 4: recall ranges from 0.738 to 0.992 over the 5 seeds.
+  - V2 lowers recall on both captures of fold 0 (Mirai `7-u6_3`, `8-u8_3`): 0.999 to about 0.48–0.50; 0.882 with V3 added. Cause: `[TBD]`.
+  - `6-u8_2` (Kaiji), `25-u9_7` (Xorbot) and `15-u10` (Mirai) stay at or below 0.034 for every feature set. Kaiji and Xorbot have one capture each, so they are unseen families at test time.
+- **Status:** Accepted (2026-12-23).
+
+### D-16 · Exploratory bootstrap over C2 groups
+- **Decision:** Report 95% intervals from a paired bootstrap that resamples whole C2 groups. **Exploratory**: it was planned in D-14 before the full run, but its details were fixed after the D-15 results were known. It does not change any D-12 verdict.
+- **Why:** D-12's seed SD measures training randomness only. Flows of one C2 server are not independent, so the effective sample is 27 C2 groups, not 157,601 flows.
+- **Method (`src/c2_detection/evaluation/bootstrap.py`):** recall at 0.1% target FPR per C2 group, averaged over seeds; 10,000 draws; the same groups are drawn for both feature sets; percentile intervals. Three ways of averaging:
+  - **flow:** all 27 groups resampled, every flow counts equally;
+  - **group:** all 27 groups resampled, every C2 server counts equally;
+  - **fold:** resampled within folds, mean over folds (the D-12 statistic). Fold 0 has a single C2 group and contributes no variation, so this interval is too narrow.
+- **Result (`results/v2/bootstrap_c2_groups.csv`), difference vs. V1 [95% interval]:**
+
+  | Comparison | flow | group | fold |
+  |---|---|---|---|
+  | V1+V2 | −0.056 [−0.245, +0.179] | +0.023 [−0.049, +0.116] | −0.049 [−0.103, +0.038] |
+  | V1+V3 | +0.014 [−0.001, +0.049] | +0.015 [−0.000, +0.037] | +0.014 [−0.001, +0.037] |
+  | V1+V2+V3 | +0.029 [−0.053, +0.186] | +0.043 [−0.007, +0.126] | +0.031 [−0.024, +0.118] |
+
+  - Every interval includes zero. V1+V3 comes closest to excluding it (lower bounds −0.0008, −0.0004, −0.0009).
+  - **Leave one C2 group out (no retraining, D-12 statistic):** without the server of `1-u4` (`38.134.189.10`), V1+V3 falls to +0.0009, below the 0.0027 threshold, and V1+V2+V3 to −0.0220. Neither would be a real gain.
+- **Reading:** the D-12 gains hold for this set of C2 servers. The data do not show that they carry over to other servers.
+- **Checks:** the fold estimates equal the D-15 differences; an independent resampling loop gave nearly the same flow interval for V1+V3 ([−0.0007, +0.0482]); with simulated noise and no true difference, the group interval excluded zero in 6.3% of 300 trials (nominal 5%).
+- **Limitations:** models and cutoffs are held fixed, so retraining and benign-traffic uncertainty are not covered; 27 groups with a few dominant ones make percentile intervals approximate.
+- **Status:** Accepted as exploratory (2026-12-23).
 
 ---
 
