@@ -47,7 +47,8 @@ MAIN_FPR = 0.001                                         # D-12 point 1
 # n_estimators / learning_rate / num_leaves are inherited from scripts/cells.py.
 # Row and column subsampling are added so the seed changes the model: with the inherited settings
 # alone, seeds 0 and 1 gave predictions differing by at most 9e-5 (330k-flow sample, 2026-12-18),
-# which makes D-12's seed-SD rule (point 4.3) degenerate. Pending confirmation as D-14.
+# which makes D-12's seed-SD rule (point 4.3) degenerate. Accepted as D-14.
+# bagging_freq=1 is required: with the default 0, LightGBM silently ignores bagging_fraction.
 LGBM_PARAMS = dict(
     objective="binary", learning_rate=0.05, num_leaves=63, num_iterations=300,
     bagging_fraction=0.8, bagging_freq=1, feature_fraction=0.8,

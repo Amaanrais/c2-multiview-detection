@@ -56,6 +56,18 @@ def load(benign_frac: float = 1.0) -> tuple[pl.DataFrame, np.ndarray, list[str],
     return df.drop(feats), X, feats, columns
 
 
+def check_sampling(booster: lgb.Booster, n_train: int, params: dict) -> float:
+    """D-14: prove from the fitted trees that row bagging happened (LightGBM ignores `bagging_fraction`
+    without `bagging_freq`). Returns the mean share of training rows at the root of the first trees."""
+    trees = booster.dump_model(num_iteration=10)["tree_info"]
+    counts = [t["tree_structure"]["internal_count"] for t in trees if "internal_count" in t["tree_structure"]]
+    share = float(np.mean(counts)) / n_train if counts else float("nan")
+    if not abs(share - params["bagging_fraction"]) < 0.01:
+        raise RuntimeError(f"row bagging not active: trees use {share:.3f} of the training rows, "
+                           f"expected {params['bagging_fraction']}")
+    return share
+
+
 def run(exp_names: list[str], rounds: list[int], seeds: list[int], benign_frac: float, out: Path) -> None:
     runs_dir, scores_dir = out / "runs", (out / "scores" if out != C.RESULTS else C.SCORES)
     runs_dir.mkdir(parents=True, exist_ok=True)
@@ -87,10 +99,12 @@ def run(exp_names: list[str], rounds: list[int], seeds: list[int], benign_frac: 
                 params = {**C.LGBM_PARAMS, "bagging_seed": s, "feature_fraction_seed": s}
                 booster = lgb.train(params, dtrain)
                 t_train = time.perf_counter() - t0
+                bagged_share = check_sampling(booster, len(tr), params)
                 p_va, p_te = booster.predict(Xva), booster.predict(Xte)
                 cutoffs = {f: cutoff_for_fpr(p_va, f) for f in C.TARGET_FPRS}
                 rec = {"experiment": name, "round": k, "seed": s, "validation_fold": v,
                        "features": cols, "n_features": len(cols), "benign_frac": benign_frac,
+                       "lgbm_params": C.LGBM_PARAMS, "bagged_row_share": round(bagged_share, 4),
                        "n_train": int(len(tr)), "n_train_botnet": int(y[tr].sum()),
                        "n_val_benign": int(len(va)), "train_seconds": round(t_train, 1),
                        **evaluate(cutoffs, p_te, yte)}
@@ -104,10 +118,13 @@ def run(exp_names: list[str], rounds: list[int], seeds: list[int], benign_frac: 
 
 
 def collect(out: Path = C.RESULTS) -> pl.DataFrame:
-    """All finished runs as one table (feature lists dropped)."""
+    """All finished runs as one table (feature lists dropped). Refuses to mix model settings (D-12, D-14)."""
     recs = [json.loads(p.read_text()) for p in sorted((out / "runs").glob("*.json"))]
+    if len({json.dumps(r["lgbm_params"], sort_keys=True) for r in recs}) > 1:
+        raise RuntimeError("runs were made with different LightGBM settings; D-12 requires one configuration")
     for r in recs:
         r.pop("features", None)
+        r.pop("lgbm_params", None)
     return pl.DataFrame(recs)
 
 
