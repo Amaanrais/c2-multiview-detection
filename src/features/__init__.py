@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import polars as pl
 
-from c2_detection.features import v1_flow_summary, v2_sequence, v3_multiflow
+from src.features import v1_flow_summary, v2_sequence, v3_multiflow
 
 VIEWS = {m.NAME: m for m in (v1_flow_summary, v2_sequence, v3_multiflow)}
 META = ["y", "fold", "capture", "c2_group", "block"]

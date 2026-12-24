@@ -11,7 +11,7 @@ SWAP_PAIRS = [("SRC_IP", "DST_IP"), ("SRC_PORT", "DST_PORT"), ("PACKETS", "PACKE
 
 def fix_direction_token(df: pl.DataFrame) -> tuple[pl.DataFrame, int]:
     """D-17: '--1' is a negated '-1', so it means '1'. Verified against the raw PCAPs
-    (scripts/check_exporter_cc25.py). Returns the frame and the number of rows that contained '--1'."""
+    (dataset/check_exporter.py). Returns the frame and the number of rows that contained '--1'."""
     n = int(df["PPI_PKT_DIRECTIONS"].str.contains("--", literal=True).sum())
     df = df.with_columns(pl.col("PPI_PKT_DIRECTIONS").str.replace_all("--", "", literal=True))
     left = set(df["PPI_PKT_DIRECTIONS"].str.strip_chars("[]").str.split("|").explode().unique().to_list()) - {"1", "-1", "", None}

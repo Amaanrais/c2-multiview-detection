@@ -1,15 +1,15 @@
-"""Stage 3: train and evaluate every experiment over 5 rounds x 5 seeds (D-09, D-10, D-12, D-06).
+"""Train, save and test every experiment over 5 rounds x 5 seeds (D-09, D-10, D-12, D-06).
 
 Round k: test = fold k; validation = benign blocks of fold (k+1) mod 5, used only to choose cutoffs;
 training = everything else (botnet of the validation fold included, D-10).
 
-Each run writes one JSON of metrics to RESULTS/runs/, the botnet test scores to SCORES/ and the model to
+Each run writes one JSON of metrics to RESULTS/runs/, the botnet test scores to PREDICTIONS/ and the model to
 MODELS/, so the stage can be stopped and resumed: finished runs are skipped. If only the model is missing,
 the run is trained again, checked against the saved cutoffs, metrics and scores, and only the model is
 written; existing results are never overwritten.
 
-    python -m c2_detection.models.run                         # everything
-    python -m c2_detection.models.run --rounds 0 --seeds 0 --benign-frac 0.05 --out /tmp/smoke
+    python -m src.modeling.train                         # everything
+    python -m src.modeling.train --rounds 0 --seeds 0 --benign-frac 0.05 --out /tmp/smoke
 """
 from __future__ import annotations
 
@@ -23,9 +23,9 @@ import lightgbm as lgb
 import numpy as np
 import polars as pl
 
-from c2_detection import config as C
-from c2_detection.evaluation.metrics import cutoff_for_fpr, evaluate
-from c2_detection.features import META, feature_set
+from src import config as C
+from src.evaluation.metrics import cutoff_for_fpr, evaluate
+from src.features import META, feature_set
 
 
 @dataclass(frozen=True)
@@ -92,7 +92,7 @@ def save_model(booster: lgb.Booster, path: Path, X: np.ndarray, expected: np.nda
 
 
 def run(exp_names: list[str], rounds: list[int], seeds: list[int], benign_frac: float, out: Path) -> None:
-    runs_dir, scores_dir = out / "runs", (out / "scores" if out != C.RESULTS else C.SCORES)
+    runs_dir, scores_dir = out / "runs", (out / "predictions" if out != C.RESULTS else C.PREDICTIONS)
     runs_dir.mkdir(parents=True, exist_ok=True)
     scores_dir.mkdir(parents=True, exist_ok=True)
     models_dir = out / "models" if out != C.RESULTS else C.MODELS
@@ -151,33 +151,6 @@ def run(exp_names: list[str], rounds: list[int], seeds: list[int], benign_frac: 
                 print(f"r{k} s{s} {name:9s} recall@0.1%={rec['recall@0.001']:.4f} "
                       f"realised_fpr={rec['realised_fpr@0.001']:.5f} pr_auc={rec['pr_auc']:.4f} "
                       f"({t_train:.0f}s)", flush=True)
-
-
-def collect(out: Path = C.RESULTS) -> pl.DataFrame:
-    """All finished runs as one table (feature lists dropped). Refuses to mix model settings (D-12, D-14)."""
-    recs = [json.loads(p.read_text()) for p in sorted((out / "runs").glob("*.json"))]
-    if len({json.dumps(r["lgbm_params"], sort_keys=True) for r in recs}) > 1:
-        raise RuntimeError("runs were made with different LightGBM settings; D-12 requires one configuration")
-    for r in recs:
-        r.pop("features", None)
-        r.pop("lgbm_params", None)
-    return pl.DataFrame(recs)
-
-
-def per_family(exp: str, rounds_seeds: pl.DataFrame, out: Path = C.RESULTS, fpr: float = C.MAIN_FPR) -> pl.DataFrame:
-    """Recall per malware family at a target FPR for one experiment, averaged over seeds."""
-    scores_dir = out / "scores" if out != C.RESULTS else C.SCORES
-    meta = pl.read_parquet(C.FEATURES, columns=["capture"]).with_row_index("row")
-    parts = []
-    for r in rounds_seeds.filter(pl.col("experiment") == exp).iter_rows(named=True):
-        s = pl.read_parquet(scores_dir / f"{exp}__r{r['round']}__s{r['seed']}.parquet")
-        parts.append(s.with_columns((pl.col("score") > r[f"cutoff@{fpr:g}"]).alias("hit"),
-                                    pl.lit(r["round"]).alias("round"), pl.lit(r["seed"]).alias("seed")))
-    hits = pl.concat(parts).join(meta, on="row").with_columns(
-        pl.col("capture").replace_strict(C.FAMILY).alias("family"))
-    return (hits.group_by("family", "seed").agg(pl.col("hit").mean().alias("recall"), pl.len().alias("n"))
-                .group_by("family").agg(pl.col("recall").mean(), pl.col("n").first())
-                .sort("family"))
 
 
 def main() -> None:

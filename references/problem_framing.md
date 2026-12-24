@@ -47,4 +47,4 @@ Because real networks exhibit extreme class imbalance (benign traffic outnumbers
 ## 7. Known Confounders & Risks to Audit
 * **Capture-point bias:** Botnet traffic in CESNET-CC25 was captured in isolated lab VMs while benign traffic came from the live CESNET3 ISP backbone. Timing features (`difftimes_*`, `duration_*`) must be audited for artificial lab-vs-ISP separation.
 * **Periodicity filter blind spots:** Low-frequency or non-periodic C2 beacons drop out at shorter windows (e.g., captures 15 and 16 produce `0` periodic series at `1800`s).
-* **Schema & data quirks:** Known typos in source files (`train-bening.csv`, `spectral_cetroid`), mixed int/float formatting (`0` vs `0.0`), and negative values observed in `difftimes_*`—all tracked in [`docs/data_dictionary.md`](data_dictionary.md).
+* **Schema & data quirks:** Known typos in source files (`train-bening.csv`, `spectral_cetroid`), mixed int/float formatting (`0` vs `0.0`), and negative values observed in `difftimes_*`—all tracked in [`references/data_dictionary.md`](data_dictionary.md).

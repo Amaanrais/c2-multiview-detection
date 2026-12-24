@@ -10,7 +10,7 @@ from pathlib import Path
 
 import polars as pl
 
-from c2_detection.data.loading import read_flows
+from src.dataset.loading import read_flows
 
 
 @dataclass(frozen=True)

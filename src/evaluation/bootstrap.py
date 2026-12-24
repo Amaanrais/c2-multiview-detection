@@ -15,8 +15,8 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
-from c2_detection import config as C
-from c2_detection.evaluation.judge import CONFIRMATORY
+from src import config as C
+from src.evaluation.judge import CONFIRMATORY
 
 
 def group_recall(runs: pl.DataFrame, experiments: list[str], fpr: float = C.MAIN_FPR) -> pl.DataFrame:
@@ -24,12 +24,13 @@ def group_recall(runs: pl.DataFrame, experiments: list[str], fpr: float = C.MAIN
     meta = pl.read_parquet(C.FEATURES, columns=["c2_group"]).with_row_index("row")
     parts = []
     for r in runs.filter(pl.col("experiment").is_in(experiments)).iter_rows(named=True):
-        s = pl.read_parquet(C.SCORES / f"{r['experiment']}__r{r['round']}__s{r['seed']}.parquet")
+        s = pl.read_parquet(C.PREDICTIONS / f"{r['experiment']}__r{r['round']}__s{r['seed']}.parquet")
         parts.append(s.join(meta, on="row").group_by("c2_group")
                       .agg((pl.col("score") > r[f"cutoff@{fpr:g}"]).mean().alias("recall"), pl.len().alias("n"))
                       .with_columns(pl.lit(r["experiment"]).alias("experiment"), pl.lit(r["round"]).alias("fold")))
     return (pl.concat(parts).group_by("fold", "c2_group", "n", "experiment").agg(pl.col("recall").mean())
-              .pivot(on="experiment", index=["fold", "c2_group", "n"], values="recall").sort("fold", "c2_group"))
+              .pivot(on="experiment", index=["fold", "c2_group", "n"], values="recall")
+              .select("fold", "c2_group", "n", *experiments).sort("fold", "c2_group"))   # fixed column order
 
 
 def _stat(w: np.ndarray, d: np.ndarray, n: np.ndarray, fold: np.ndarray, kind: str) -> np.ndarray:

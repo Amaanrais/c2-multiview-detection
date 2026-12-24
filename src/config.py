@@ -1,15 +1,34 @@
-"""Pipeline v2 configuration. Every value points to the decision-log entry that fixes it."""
+"""All paths and settings of the pipeline. Every setting points to the decision-log entry that fixes it."""
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from c2_detection.data.blocks import Block
+from src.dataset.blocks import Block
 
-ROOT = Path(__file__).resolve().parents[2]
-DATA = ROOT / "data" / "ip-flow-data"
-BENIGN_ARCHIVE = DATA / "benign.tar.gz"
-BOTNET_DIR = DATA / "extracted" / "botnet"
-BLOCK_DIR = DATA / "extracted" / "benign_blocks"        # D-08 extracted blocks
-OUT = ROOT / "data" / "v2"                               # prepared tables
+ROOT = Path(__file__).resolve().parents[1]
+
+# ---- data/: raw (downloaded, never changed) -> interim (cleaned flows) -> processed (what the models see)
+RAW_CC25 = ROOT / "data" / "raw" / "cc25"
+RAW_IOT23 = ROOT / "data" / "raw" / "iot23"
+INTERIM_CC25 = ROOT / "data" / "interim" / "cc25"
+INTERIM_IOT23 = ROOT / "data" / "interim" / "iot23"
+PROCESSED_CC25 = ROOT / "data" / "processed" / "cc25"
+PROCESSED_IOT23 = ROOT / "data" / "processed" / "iot23"
+
+BENIGN_ARCHIVE = RAW_CC25 / "ip-flow" / "benign.tar.gz"
+BOTNET_DIR = INTERIM_CC25 / "botnet"                     # unpacked botnet flow CSVs
+BLOCK_DIR = INTERIM_CC25 / "benign_blocks"               # D-08 extracted blocks
+EXTERNAL_BLOCK_DIR = INTERIM_CC25 / "benign_blocks_external"      # D-19
+FLOWS = INTERIM_CC25 / "flows.parquet"                   # clean flow table (dataset/cc25.py)
+FLOWS_REPORT = INTERIM_CC25 / "prepare_report.json"
+FEATURES = PROCESSED_CC25 / "features.parquet"           # feature table (features/build.py)
+FEATURE_COLUMNS = PROCESSED_CC25 / "feature_columns.json"
+EXTERNAL_BENIGN_FEATURES = PROCESSED_CC25 / "external_benign_features.parquet"      # D-19
+
+# ---- models/ and reports/
+MODELS = ROOT / "models" / "lightgbm"                    # one text file per trained model (large, not tracked)
+PREDICTIONS = ROOT / "models" / "predictions"            # botnet test scores per model (large, not tracked)
+RESULTS = ROOT / "reports" / "results"                   # metrics per run and result tables (small, tracked)
+FIGURES = ROOT / "reports" / "figures"
 
 N_FOLDS = 5                                              # D-10
 WARMUP = timedelta(minutes=15)                           # D-08: = V3 look-back
@@ -34,18 +53,16 @@ BLOCKS = [
     Block("b1245_afternoon", _t(12, 45), 3), Block("b2105_evening",   _t(21, 5),  3),
     Block("b1605_afternoon", _t(16, 5),  4), Block("b2245_evening",   _t(22, 45), 4),
 ]
-FEATURES = OUT / "features.parquet"                    # stage 2 output
-FEATURE_COLUMNS = OUT / "feature_columns.json"
+# D-19: benign blocks in gaps between the ones above, used only for the external test (fold -1 = never trained on)
+EXTERNAL_BLOCKS = [Block("x0835_morning", _t(8, 35), -1), Block("x1515_afternoon", _t(15, 15), -1),
+                   Block("x2155_evening", _t(21, 55), -1)]
 
 # ---- stage 3: models (D-09, D-12, D-06)
-RESULTS = ROOT / "results" / "v2"                        # per-run metrics (small, tracked)
-SCORES = OUT / "scores"                                  # botnet test scores per run (large, not tracked)
-MODELS = OUT / "models"                                  # one LightGBM text file per run (large, not tracked)
 TARGET_FPRS = [0.01, 0.001, 0.0001]                      # D-09
 MAIN_FPR = 0.001                                         # D-12 point 1
 
 # D-12 point 3: one fixed LightGBM configuration for every feature set, no tuning.
-# n_estimators / learning_rate / num_leaves are inherited from scripts/cells.py.
+# n_estimators / learning_rate / num_leaves are inherited from notebooks/original_pipeline/cells.py.
 # Row and column subsampling are added so the seed changes the model: with the inherited settings
 # alone, seeds 0 and 1 gave predictions differing by at most 9e-5 (330k-flow sample, 2026-12-18),
 # which makes D-12's seed-SD rule (point 4.3) degenerate. Accepted as D-14.
@@ -56,7 +73,7 @@ LGBM_PARAMS = dict(
     num_threads=0, verbose=-1, deterministic=True, force_row_wise=True,
 )
 
-# Malware family per capture, copied from notebooks/c2_pipeline.ipynb (per-family recall, D-10 family mix).
+# Malware family per capture, copied from notebooks/original_pipeline/c2_pipeline.ipynb (per-family recall, D-10 family mix).
 FAMILY = {
     "1-u4": "Gafgyt", "2-u5": "Mirai", "3-u6": "Mirai", "4-u7": "Mirai", "5-u8": "Mirai", "6-u8_2": "Kaiji",
     "7-u6_3": "Mirai", "8-u8_3": "Mirai", "9-u0_0": "Miori", "10-u5_4": "Hailbot", "11-u6_4": "Gafgyt",
@@ -66,3 +83,7 @@ FAMILY = {
     "27-u12_7": "Hailbot", "28-u9_8": "Gafgyt", "29-u10_8": "Mirai", "30-u11_8": "Gafgyt", "31-u9_9": "Gafgyt",
     "32-u12_9": "Mirai",
 }
+
+# D-19 external test: IoT-23 captures with C2 traffic, and normal devices
+IOT23_C2_CAPTURES = ["34-1", "39-1", "43-1", "49-1"]
+IOT23_DEVICES = ["honeypot-4-1", "honeypot-5-1"]

@@ -18,6 +18,8 @@ env/
 
 # Datasets and large local data files (CESNET-CC25 is downloaded, never committed)
 /data/
+# Trained models and predictions (large; rebuild with `make train`)
+/models/
 *.tar.gz
 *.parquet
 *.pcap

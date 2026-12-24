@@ -1,21 +1,21 @@
 """Count usable C2 and benign flows per capture and C2 server in IoT-23, streaming the label archive
-(data/iot_23_datasets_small.tar.gz, about 47 GB of Zeek conn.log.labeled text) without unpacking it.
+(data/raw/iot23/iot_23_datasets_small.tar.gz, about 47 GB of Zeek conn.log.labeled text) without unpacking it.
 
 Usable = what pipeline v2 would keep: TCP (D-05) and two-sided (D-11). Zeek flows approximate the ipfixprobe
 flows used for CESNET-CC25, so these counts are estimates.
 
-    python scripts/iot23_c2_inventory.py            # writes data/iot23/inventory_{c2,benign,labels}.csv
+    python -m src.dataset.iot23_inventory     # writes data/interim/iot23/inventory_{c2,benign,labels}.csv
 """
 import io
 import subprocess
 import tarfile
-from pathlib import Path
 
 import polars as pl
 
-ROOT = Path(__file__).resolve().parents[1]
-ARCHIVE = ROOT / "data" / "iot_23_datasets_small.tar.gz"
-OUT = ROOT / "data" / "iot23"
+from src import config as C
+
+ARCHIVE = C.RAW_IOT23 / "iot_23_datasets_small.tar.gz"
+OUT = C.INTERIM_IOT23
 CHUNK = 1 << 27
 # Zeek column positions; everything from column 20 on is tunnel_parents + labels, separated by tabs in some
 # captures and by spaces in others, so it is joined into one string.

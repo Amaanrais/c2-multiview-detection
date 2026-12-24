@@ -1,18 +1,21 @@
-"""Build the pipeline v2 flow table: filters, orientation, warm-up flags and folds.
+"""CESNET-CC25 -> clean flow table: filters, orientation, warm-up flags and folds.
 
 Returns one table with both classes and a report of what every step removed or changed,
 so the numbers can go straight into docs/decision_log.md.
+
+    python -m src.dataset.cc25        # writes data/interim/cc25/flows.parquet
 """
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 import polars as pl
 
-from c2_detection import config as C
-from c2_detection.data import (fix_direction_token, keep_tcp, keep_two_sided, load_benign_blocks,
+from src import config as C
+from src.dataset import (extract_benign_blocks, fix_direction_token, keep_tcp, keep_two_sided, load_benign_blocks,
                                load_botnet, mark_botnet_warmup, orient_client_to_server)
-from c2_detection.evaluation.folds import assign_c2_folds, c2_server_per_capture
+from src.dataset.folds import assign_c2_folds, c2_server_per_capture
 
 KEEP = ["SRC_IP", "SRC_PORT", "DST_IP", "DST_PORT", "TIME_FIRST", "TIME_LAST",
         "PACKETS", "PACKETS_REV", "BYTES", "BYTES_REV", "TCP_FLAGS", "TCP_FLAGS_REV",
@@ -68,3 +71,26 @@ def build(evaluation: timedelta = C.EVAL) -> tuple[pl.DataFrame, dict]:
         for b, e, w in flows.filter(pl.col("y") == 0).group_by("block")
                             .agg((~pl.col("warmup")).sum().alias("eval"), pl.col("warmup").sum().alias("warmup_n")).sort("block").iter_rows()}
     return flows, rep
+
+
+def build_external_benign() -> pl.DataFrame:
+    """D-19: three benign time blocks no model has seen, prepared exactly like the benign flows above."""
+    extract_benign_blocks(C.BENIGN_ARCHIVE, C.EXTERNAL_BLOCKS, C.EXTERNAL_BLOCK_DIR, C.EXTRACT_WINDOW)
+    df = load_benign_blocks(C.EXTERNAL_BLOCKS, C.EXTERNAL_BLOCK_DIR, C.WARMUP, C.EVAL)
+    df = df.with_columns(pl.lit("benign").alias("capture"), pl.lit(None, dtype=pl.String).alias("c2_group"),
+                         pl.lit(0).alias("y"))
+    df, _ = fix_direction_token(df)
+    df, _ = orient_client_to_server(keep_two_sided(keep_tcp(df)))
+    return df
+
+
+def main() -> None:
+    extract_benign_blocks(C.BENIGN_ARCHIVE, C.BLOCKS, C.BLOCK_DIR, C.EXTRACT_WINDOW)
+    flows, rep = build()
+    flows.write_parquet(C.FLOWS)
+    C.FLOWS_REPORT.write_text(json.dumps(rep, indent=1, default=str))
+    print(flows.shape, "->", C.FLOWS)
+
+
+if __name__ == "__main__":
+    main()

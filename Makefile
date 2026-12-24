@@ -1,0 +1,18 @@
+# Pipeline steps, in order. Finished training runs are skipped, so `make train` can be stopped and resumed.
+PY = uv run python -m src
+
+.PHONY: help data features train evaluate external
+help:            ## show the commands
+	@grep -E '^[a-z]+:.*##' Makefile | sed 's/:.*##/ -/'
+data:            ## 1. raw CC25 -> data/interim/cc25/flows.parquet
+	$(PY).dataset.cc25
+features:        ## 2. flows -> data/processed/cc25/features.parquet
+	$(PY).features.build cc25
+train:           ## 3. train all models -> models/, metrics -> reports/results/runs/
+	$(PY).modeling.train
+evaluate:        ## 4. D-12 verdicts and bootstrap -> reports/results/
+	$(PY).evaluation.report
+external:        ## 5. IoT-23 external test (D-19); needs the PCAPs and Docker
+	$(PY).dataset.iot23 34-1 39-1 43-1 49-1 honeypot-4-1 honeypot-5-1
+	$(PY).features.build external
+	$(PY).evaluation.external_test
