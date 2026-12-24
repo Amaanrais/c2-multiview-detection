@@ -17,7 +17,7 @@ Why each data and feature decision was made, and what evidence supports it. Entr
 |---|---|---|
 | D-01 | Exclude IP addresses and ports from model features | Accepted |
 | D-02 | Drop the TLS handshake view (V4) | Accepted |
-| D-03 | Normalise the `--1` direction token to `-1` | Accepted |
+| D-03 | Normalise the `--1` direction token to `-1` | Superseded by D-17 (the rule was wrong) |
 | D-04 | Exclude absolute timestamps from model features | Accepted |
 | D-05 | Keep TCP flows only; drop the `protocol` feature | Accepted |
 | D-06 | Resolve empty per-packet lists with a sensitivity analysis | Superseded by D-15 (outcome recorded there) |
@@ -29,8 +29,13 @@ Why each data and feature decision was made, and what evidence supports it. Entr
 | D-12 | Analysis plan, fixed before any pipeline v2 result | Accepted |
 | D-13 | Feature implementation for pipeline v2 | Accepted |
 | D-14 | Model stage implementation; seed-dependent LightGBM settings | Accepted |
-| D-15 | Results of the D-12 analysis plan; D-06 outcome | Accepted |
-| D-16 | Exploratory bootstrap over C2 groups | Accepted (exploratory) |
+| D-15 | Results of the D-12 analysis plan; D-06 outcome | Superseded by D-18 (V2 numbers affected by D-17) |
+| D-16 | Exploratory bootstrap over C2 groups | Method accepted (exploratory); numbers superseded by D-18 |
+| D-17 | Read the direction token `--1` as `+1` (corrects D-03); exporter settings | Accepted |
+| D-18 | Results of the D-12 plan after the D-17 correction | Accepted |
+| D-19 | External test on IoT-23: rules fixed before any score is seen | Accepted |
+| D-20 | Results of the external test on IoT-23 | Accepted |
+| D-21 | Project layout: Cookiecutter Data Science | Accepted |
 
 ---
 
@@ -67,7 +72,7 @@ Why each data and feature decision was made, and what evidence supports it. Entr
 - **Rationale:** The token appears only in botnet captures. It is an export artefact, not behaviour, and would reveal the label.
 - **Evidence (PIPE):** §3, cell 13. Number of affected rows (pipeline v2, `02_pipeline_v2.ipynb` §2): 5,555 botnet flows, 0 benign flows.
 - **Consequences / threats:** Other export differences between classes may exist; see D-05 and D-06.
-- **Status:** Accepted.
+- **Status:** Superseded by D-17 (2026-12-23). The rule was wrong: `--1` means `+1`.
 
 ### D-04 · Exclude absolute timestamps from model features
 - **Decision:** `TIME_FIRST`, `TIME_LAST` and `PPI_PKT_TIMES` are used only to derive durations and gaps (V1 `duration`, V2 inter-arrival times, V3 inter-flow gaps), never as raw values.
@@ -404,7 +409,7 @@ Why each data and feature decision was made, and what evidence supports it. Entr
   - V1+V3 is unstable on fold 4: recall ranges from 0.738 to 0.992 over the 5 seeds.
   - V2 lowers recall on both captures of fold 0 (Mirai `7-u6_3`, `8-u8_3`): 0.999 to about 0.48–0.50; 0.882 with V3 added. Cause: `[TBD]`.
   - `6-u8_2` (Kaiji), `25-u9_7` (Xorbot) and `15-u10` (Mirai) stay at or below 0.034 for every feature set. Kaiji and Xorbot have one capture each, so they are unseen families at test time.
-- **Status:** Accepted (2026-12-23).
+- **Status:** Superseded by D-18 (2026-12-23): the V2 numbers were computed with the D-03 error. V1 and V1+V3 numbers are unaffected.
 
 ### D-16 · Exploratory bootstrap over C2 groups
 - **Decision:** Report 95% intervals from a paired bootstrap that resamples whole C2 groups. **Exploratory**: it was planned in D-14 before the full run, but its details were fixed after the D-15 results were known. It does not change any D-12 verdict.
@@ -426,7 +431,158 @@ Why each data and feature decision was made, and what evidence supports it. Entr
 - **Reading:** the D-12 gains hold for this set of C2 servers. The data do not show that they carry over to other servers.
 - **Checks:** the fold estimates equal the D-15 differences; an independent resampling loop gave nearly the same flow interval for V1+V3 ([−0.0007, +0.0482]); with simulated noise and no true difference, the group interval excluded zero in 6.3% of 300 trials (nominal 5%).
 - **Limitations:** models and cutoffs are held fixed, so retraining and benign-traffic uncertainty are not covered; 27 groups with a few dominant ones make percentile intervals approximate.
-- **Status:** Accepted as exploratory (2026-12-23).
+- **Status:** Method accepted as exploratory (2026-12-23); the result table is superseded by D-18.
+
+### D-17 · Read the direction token `--1` as `+1` (corrects D-03); exporter settings
+- **Decision:** `--1` in `PPI_PKT_DIRECTIONS` is read as `+1`. Any other unknown direction token stops the pipeline. All experiments that use V2 were rerun (D-18).
+- **When this was found:** 2026-12-23, **after** the D-15 results were known, while checking whether CC25's flows can be rebuilt from its PCAPs for an external test. The correction follows from the raw packets, not from its effect on the results. No D-12 rule was changed.
+- **Evidence (`scripts/check_exporter_cc25.py`; CC25 PCAPs, Zenodo 16752462):**
+
+  | Reading of `--1` | Published flows whose directions match the raw packets |
+  |---|---|
+  | `-1` (D-03) | 155,190 of 160,745 |
+  | `+1` | **160,745 of 160,745** |
+
+  - Probable cause (inferred, not documented): flows were turned to put the lab host first by prefixing a minus sign, so `-1` became `--1`.
+- **Exporter settings:** ipfixprobe 5.8.0, storage `cache;active=300;inactive=30`, process `pstats` (no zero-length packets). With these, all 160,745 published botnet flows are reproduced with every field identical. 60 extra flows appear in the rebuilt set. The settings are not reported by the authors. CC25 has no benign PCAPs, so the benign side cannot be checked.
+- **What was affected:** 5,555 raw botnet flows; 5,533 evaluation flows (3.5% of botnet, 0 benign), only in `len_0`–`len_9` and `dir_changes`. Per fold: 214 / 1,224 / 392 / 3,396 / 307. Most affected capture: Xorbot `25-u9_7` (2,632 evaluation flows). V1 and V3 features, row order and labels are identical, so V1, V1+V3 and V1_C runs stay valid.
+- **Consequences / threats:** the original pipeline (`scripts/cells.py`, `c2_pipeline.ipynb`) contains the same error, so its V2 results are affected too. Pre-correction outputs are kept locally in `data/v2/pre_d17/`.
+- **Status:** Accepted (2026-12-23).
+
+### D-18 · Results of the D-12 plan after the D-17 correction
+- **Decision:** These results replace D-15 and the result table of D-16. Rules, folds, seeds and model settings are unchanged. D-06 variant A stays the main setting.
+- **Evidence:** `02_pipeline_v2.ipynb` stage 3; `results/v2/runs/` (75 unaffected runs of 2026-12-22, 100 V2 runs repeated 2026-12-23).
+- **Confirmatory result (recall at 0.1% target FPR; threshold 2 × V1 seed SD = 0.0027):**
+
+  | Feature set | Recall | Before D-17 | Realised FPR | Difference vs. V1 | Folds positive | Verdict (D-12) |
+  |---|---|---|---|---|---|---|
+  | V1 | 0.9018 | 0.9018 | 0.00104 | – | – | baseline |
+  | V1+V2 | 0.8250 | 0.8527 | 0.00101 | −0.0768 | 3 of 5 | no clear gain |
+  | V1+V3 | 0.9161 | 0.9161 | 0.00097 | +0.0143 | 5 of 5 | **real gain** |
+  | V1+V2+V3 | 0.9184 | 0.9325 | 0.00097 | +0.0165 | 4 of 5 | **real gain** |
+
+  No verdict changed.
+- **Difference vs. V1 per fold:**
+
+  | Fold | V1 recall | V1+V2 | V1+V3 | V1+V2+V3 |
+  |---|---|---|---|---|
+  | 0 | 0.9988 | −0.6428 | +0.0012 | −0.1857 |
+  | 1 | 0.9988 | +0.0010 | +0.0011 | +0.0010 |
+  | 2 | 0.9914 | +0.0050 | +0.0050 | +0.0054 |
+  | 3 | 0.7836 | −0.0016 | +0.0003 | +0.0011 |
+  | 4 | 0.7367 | +0.2543 | +0.0636 | +0.2607 |
+
+- **Secondary metrics (mean over folds):**
+
+  | Feature set | Recall at 1% FPR | Recall at 0.01% FPR | PR-AUC | ROC-AUC |
+  |---|---|---|---|---|
+  | V1 | 0.9040 | 0.7601 | 0.9456 | 0.9906 |
+  | V1+V2 | 0.8748 | 0.7020 | 0.8947 | 0.9654 |
+  | V1+V3 | 0.9589 | 0.9007 | 0.9722 | 0.9970 |
+  | V1+V2+V3 | 0.9589 | 0.7596 | 0.9664 | 0.9971 |
+
+- **D-06 outcome (unchanged):** V2's difference is −0.0768 in A, −0.0723 in B and +0.0350 in C (3 of 5 folds; threshold 0.1790). No variant shows a real gain.
+- **Exploratory bootstrap over C2 groups (method in D-16), difference vs. V1 [95% interval]:**
+
+  | Comparison | flow | group | fold (too narrow) |
+  |---|---|---|---|
+  | V1+V2 | −0.086 [−0.312, +0.173] | +0.018 [−0.063, +0.112] | −0.077 [−0.129, +0.008] |
+  | V1+V3 | +0.014 [−0.001, +0.049] | +0.015 [−0.000, +0.037] | +0.014 [−0.001, +0.037] |
+  | V1+V2+V3 | +0.014 [−0.086, +0.183] | +0.040 [−0.013, +0.124] | +0.017 [−0.038, +0.104] |
+
+  Every interval includes zero. Without the server of `1-u4`, V1+V3 falls to +0.0009 and V1+V2+V3 to −0.0363; neither would be a real gain.
+- **Exploratory, capture level (seed-averaged recall):**
+  - `1-u4` (Gafgyt): V1 0.000, V1+V3 0.251, V1+V2 0.967, V1+V2+V3 1.000.
+  - Fold 0 (Mirai `7-u6_3`, `8-u8_3`, one C2 server): V1 0.999, V1+V2 0.36, V1+V2+V3 0.81. V1+V2 is unstable across seeds (0.012 to 0.616). Cause: `[TBD]`.
+  - `6-u8_2` (Kaiji), `25-u9_7` (Xorbot) and `15-u10` (Mirai) stay at or below 0.032 for every feature set. Correcting Xorbot's directions did not make it detectable.
+- **Status:** Accepted (2026-12-23).
+
+### D-19 · External test on IoT-23: rules fixed before any score is seen
+- **Decision:** Score the saved CC25 models, without retraining, on C2 servers from another dataset. Written on 2026-12-24. The IoT-23 flows were already built and counted, but **no IoT-23 flow has been scored**. The D-12 verdicts do not change, whatever this test shows.
+- **Question:** Do the CC25 models detect C2 flows of servers from another dataset, and does the V3 gain appear there too?
+- **1. Models and cutoffs:** all 25 saved models (5 rounds × 5 seeds) of V1, V1+V2, V1+V3 and V1+V2+V3. Each model keeps its own 0.1% cutoff from CC25 validation data (D-09). Nothing is tuned on IoT-23.
+- **2. Test data:**
+
+  | Part | Source | Size | Measures |
+  |---|---|---|---|
+  | C2 | IoT-23 captures 34-1, 39-1, 43-1, 49-1 | 3,136 / 946 / 334 / 1,802 flows; 1 / 5 / 1 / 1 servers | recall |
+  | Benign, CC25 | three new time blocks: warm-up from 08:35, 15:15 and 21:55, then 10 evaluation minutes each (D-08 design) | `[TBD]` | realised FPR |
+  | Benign, IoT-23 | normal-device captures Honeypot-4-1 and 5-1 | about 523 usable flows by Zeek count; final count `[TBD]` | lab check (point 5) |
+
+  - The new CC25 blocks lie in gaps between the ten blocks already used, so no model saw them in training or for its cutoff. They come from the same day and network, so they are not a new benign environment.
+  - No IoT-23 C2 server occurs in CC25. Honeypot-7-1 is left out: it has 10 usable flows.
+  - Flows labelled benign inside malware captures are not used: they look mostly like scanning.
+- **3. Processing:** exporter settings of D-17, then D-05, D-08 warm-up, D-11 and D-13, as for CC25. Only packets to and from the labelled C2 endpoints are read. In 49-1, 194 raw flows start after the labels end; they go to the same C2 server and are kept.
+- **4. Main metric:** recall at the 0.1% cutoff, computed per server, averaged over the servers of a capture, then over the **4 captures**, then over the 25 models. Captures count equally because 34-1 has half of all flows and 39-1 has five of the eight servers. Always reported next to it: recall per server and per capture, the flow-weighted recall, and the spread across models.
+- **5. How results are read:**
+
+  | Question | Yes | No | Otherwise |
+  |---|---|---|---|
+  | Does a feature set transfer? | recall at least 50% on at least 3 of 4 captures | recall at least 50% on at most 1 capture | partly |
+  | Does the V3 gain transfer (V1+V3 vs. V1)? | main metric rises by more than 1 point, and recall rises on at least 3 of 4 captures | main metric does not rise | inconclusive |
+
+  - V1+V2 and V1+V2+V3 vs. V1 are read the same way, as secondary comparisons.
+  - If V1 is already above 99% on a capture, that capture cannot show a gain; this is stated with the result.
+  - **Lab check:** if a feature set flags more than 5% of the IoT-23 normal-device flows, its recall is reported as **possibly caused by the lab environment** and "transfers" is not claimed.
+  - **Alarm check:** if the realised FPR on the new CC25 blocks exceeds 0.2% (twice the target), recall is not described as "at 0.1% FPR".
+  - The 50%, 1-point, 5% and 0.2% limits are judgement calls, not derived from data. They are fixed here so they cannot be chosen after the fact.
+- **6. Not done:** no combined PR-AUC or ROC-AUC as a headline (C2 and most benign flows come from different networks, so it would partly measure dataset differences), and no significance claim from 4 captures.
+- **Threats:** few servers; many flows are dependent (in 49-1, one connection gives 490 raw flows); IoT-23 is from 2018–2019 and from another network, so a drop cannot be assigned to new servers alone. In both datasets the botnet flows come from a lab, while CC25's benign flows come from a provider network. The normal-device flows come from two devices, so they can reveal a large problem but not give a precise FPR.
+- **Status:** Accepted (2026-12-24), before any IoT-23 score was computed.
+
+### D-20 · Results of the external test on IoT-23
+- **Decision:** These are the results of the D-19 test, read by its rules. No rule, cutoff or model was changed after scoring. The D-18 verdicts on CC25 stand; claims about generalisation must cite this entry.
+- **Evidence:** `src/c2_detection/evaluation/external.py`; `results/v2/external_iot23.csv` (100 saved models × 13 groups). Control: the scoring function reproduces the saved CC25 recall and realised FPR exactly for four models, one per feature set.
+- **Final test sizes:** 6,218 C2 flows (8 servers, 4 captures); 1,782,040 CC25 benign flows from the three new blocks; 3,523 normal-device flows (4-1: 2,593; 5-1: 930). The device count is higher than the 523 in D-19 because ipfixprobe cuts long quiet connections into many flows.
+- **Results at the frozen 0.1% cutoffs (mean over 25 models):**
+
+  | Feature set | Main metric | Range over models | 34-1 | 39-1 | 43-1 | 49-1 | FPR, new CC25 blocks | Normal devices flagged |
+  |---|---|---|---|---|---|---|---|---|
+  | V1 | 9.3% | 1.7–13.5% | 0.4% | 2.7% | 13.0% | 21.0% | 0.074% | 0.7% |
+  | V1+V2 | 23.8% | 6.2–37.7% | 0.7% | 5.0% | 43.3% | 46.4% | 0.081% | 0.5% |
+  | V1+V3 | 9.7% | 1.3–25.9% | 4.3% | 4.8% | 17.5% | 12.2% | 0.088% | 25.7% |
+  | V1+V2+V3 | 47.6% | 22.0–59.2% | 15.6% | 14.0% | 85.6% | 75.3% | 0.101% | 32.1% |
+
+  Flow-weighted recall: 7.3% / 16.7% / 7.2% / 35.9%.
+- **Verdicts (D-19 point 5):**
+
+  | Question | V1 | V1+V2 | V1+V3 | V1+V2+V3 |
+  |---|---|---|---|---|
+  | Transfers? | no (0 of 4 captures) | no (0 of 4) | no (0 of 4) | partly (2 of 4) |
+  | Gain over V1 | – | **yes**: +14.6 points, 4 of 4 (secondary) | **inconclusive**: +0.4 points, 3 of 4 | **yes**: +38.4 points, 4 of 4 (secondary) |
+  | Lab check (limit 5%) | passed | passed | **failed** | **failed** |
+  | Alarm check (limit 0.2%) | passed | passed | passed | passed |
+
+  - Because V1+V2+V3 fails the lab check, its recall and its gain are reported as possibly caused by the lab environment.
+- **Exploratory, after seeing the results:**
+  - **Where V3's device alarms come from:** almost all V1+V3 alarms on 4-1 belong to one device talking to one server (`104.155.18.91:443`; 2,451 flows, 36.6% flagged). These are small packets about every 30 seconds. V3 seems to react to small, regular, repeated contact, which normal devices also produce. This suggests a limit of V3 itself rather than a general "lab" effect, but one device cannot prove it.
+  - **5-1 alone** is below 5% for every feature set (at most 4.1%). The rule uses both devices pooled, so the verdict stays "failed".
+  - **Why recall drops (hypothesis):** CC25 botnet flows are very uniform: median 2 packets each way and a byte spread (`bytes_std`) of 2.5. In IoT-23 the median spread is 169 to 273 bytes, and 67–100% of the C2 flows lie outside the central 98% of CC25 botnet values.
+  - **39-1 (IRCBot):** recall is at most 2.4% on four of its five servers for every feature set.
+- **Consequences:** the CC25 recall of 82–92% must not be presented as expected performance on other networks. The CC25 finding "V3 is the consistent addition, V2 gives no clear gain" is not reproduced here: V2 helps and V3 alone does not. V3's false alarms on regular benign devices need testing on more devices before V3 is recommended.
+- **Threats:** as in D-19. Four captures and two devices support no significance claim; new servers, older malware and a different network cannot be separated.
+- **Status:** Accepted (2026-12-24).
+
+### D-21 · Project layout: Cookiecutter Data Science
+- **Decision:** The repository follows the [Cookiecutter Data Science](https://cookiecutter-data-science.drivendata.org/) layout. This is a move only: no method, setting or result changes.
+- **Why:** it was unclear where training, prediction and feature code lived, and models were stored inside `data/`.
+- **Adaptation:** the template's `dataset.py` and `features.py` are folders here, because each step has several files. `evaluation/` is added. The source folder is called `src/` (imported as `src`) instead of the project name.
+- **Paths in entries D-01 to D-20 are the old ones** (accepted entries are not rewritten). Old to new:
+
+  | Old | New |
+  |---|---|
+  | `src/c2_detection/data/` (`prepare.py`) | `src/dataset/` (`cc25.py`) |
+  | `src/c2_detection/models/run.py` | `src/modeling/train.py`; scoring in `modeling/predict.py`; reading runs in `evaluation/runs.py` |
+  | `src/c2_detection/evaluation/external.py`, `folds.py` | `src/evaluation/external_test.py`, `src/dataset/folds.py` |
+  | `scripts/check_exporter_cc25.py`, `iot23_*.py`, `benign_time_profile.py` | `src/dataset/` |
+  | `scripts/cells.py`, `notebooks/c2_pipeline.ipynb` | `notebooks/original_pipeline/` |
+  | `results/v2/`; other files in `results/` | `reports/results/`; `reports/original_pipeline/` |
+  | `data/v2/models/`, `data/v2/scores/`, `data/v2/pre_d17/` | `models/lightgbm/`, `models/predictions/`, `models/archive/pre_d17/` |
+  | `data/v2/flows.parquet`; `features.parquet` | `data/interim/cc25/`; `data/processed/cc25/` |
+  | `data/ip-flow-data/`, `data/iot23/` | `data/raw/`, `data/interim/`, `data/processed/` (by stage) |
+  | `docs/data_dictionary.md`, `docs/problem_framing.md` | `references/` |
+
+- **Status:** Accepted (2026-12-24).
 
 ---
 

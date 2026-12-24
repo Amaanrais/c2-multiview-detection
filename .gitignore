@@ -17,7 +17,9 @@ env/
 .envrc
 
 # Datasets and large local data files (CESNET-CC25 is downloaded, never committed)
-data/
+/data/
+# Trained models and predictions (large; rebuild with `make train`)
+/models/
 *.tar.gz
 *.parquet
 *.pcap
@@ -48,3 +50,6 @@ tempCodeRunnerFile.py
 .streamlit/secrets.toml
 
 AGENTS.md
+
+# Private meeting notes (local only)
+docs/meeting_notes_*.md

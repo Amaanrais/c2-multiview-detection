@@ -21,12 +21,13 @@ dependencies = [
     "seaborn>=0.13.2",
 ]
 
-[project.scripts]
-c2-detection = "c2_detection:main"
-
 [build-system]
 requires = ["uv_build>=0.9.26,<0.10.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "src"      # the code lives in src/, directly in the project root
+module-root = ""
 
 [dependency-groups]
 dev = [
