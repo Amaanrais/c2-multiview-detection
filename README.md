@@ -77,6 +77,7 @@ c2-detection/
 | how a saved model scores flows | `src/modeling/predict.py` | `uv run python -m src.modeling.predict --help` |
 | how results are judged | `src/evaluation/report.py`, `judge.py` | `make evaluate` |
 | how the IoT-23 test works | `src/evaluation/external_test.py` | `make external` |
+| how delay, cost and evasion are measured | `src/evaluation/rq2.py` | `make rq2` |
 | paths and settings | `src/config.py` | |
 | why something was decided | `docs/decision_log.md` | |
 
