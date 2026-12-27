@@ -36,6 +36,8 @@ Why each data and feature decision was made, and what evidence supports it. Entr
 | D-19 | External test on IoT-23: rules fixed before any score is seen | Accepted |
 | D-20 | Results of the external test on IoT-23 | Accepted |
 | D-21 | Project layout: Cookiecutter Data Science | Accepted |
+| D-22 | RQ2 rerun (delay, cost, evasion): rules fixed before any score is seen | Accepted |
+| D-23 | Results of the RQ2 rerun | Accepted |
 
 ---
 
@@ -582,6 +584,88 @@ Why each data and feature decision was made, and what evidence supports it. Entr
   | `data/ip-flow-data/`, `data/iot23/` | `data/raw/`, `data/interim/`, `data/processed/` (by stage) |
   | `docs/data_dictionary.md`, `docs/problem_framing.md` | `references/` |
 
+- **Status:** Accepted (2026-12-24).
+
+### D-22 · RQ2 rerun (delay, cost, evasion): rules fixed before any score is seen
+- **Decision:** Repeat the three RQ2 experiments on the corrected pipeline with the saved models and their frozen 0.1% cutoffs. No training, no tuning. Written on 2026-12-24, after D-18, D-20 and the old RQ2 results were known, but **before any corrected RQ2 score was computed**.
+- **Why the old RQ2 results are not used** (`reports/original_pipeline/rq2_*.csv`): they contain the direction error (D-17), cutoffs chosen on the test fold (D-09), one-sided and non-TCP flows (D-05, D-11) and the short benign block (D-08). For V1+V2 the "clean" recall (0.761) also differed from the saved recall (0.888), so that experiment did not reproduce its own baseline.
+- **Models:** V1, V1+V2, V1+V3, V1+V2+V3; 5 rounds × 5 seeds; each model scores only the C2 groups of its own test fold.
+- **Control that must pass first:** the clean condition, rebuilt from `flows.parquet` through the same code as the attacked conditions, must reproduce the saved recall of all 100 runs exactly.
+- **1. Delay:**
+  - Main measure: time from the start of a capture's first flow to the **end** of the first flow that raises an alarm, per capture and model. A flow can only be scored when it has ended; the exporter may add up to 30 s (inactive timeout, D-17), which is not included.
+  - All botnet flows are scored, warm-up included. They were never used for training, and V3 then has only the history a newly started detector would have.
+  - Reported per feature set: median over the 32 captures (a capture without alarm counts as infinite), and captures alarmed within 1, 5, 15 and 60 minutes and at all; mean over seeds. Exploratory: recall by time since capture start, captures weighted equally.
+- **2. Cost:**
+  - Extraction time per view and scoring time per feature set, one thread, median of 5 repeats, on one benign block (`b1425_afternoon`).
+  - State: largest number of simultaneously open flows and largest number of flows and host pairs inside a 15-minute look-back in that block, on all TCP flows (a live sensor cannot know in advance which flows stay one-sided). Bytes are a lower bound from field sizes, not measured memory.
+- **3. Evasion:** only botnet flows change; benign flows and cutoffs do not.
+
+  | Condition | Change to every botnet flow |
+  |---|---|
+  | `pad64`, `pad256` | each listed data packet grows by a random 0–64 or 0–256 bytes, up to 1,460; `BYTES` grows by the same amount |
+  | `jitter20`, `jitter50` | each gap between consecutive flows of a host pair, and each gap between data packets, is multiplied by a random factor in 1 ± 0.2 or 1 ± 0.5 |
+  | `pad256+jitter50` | both |
+
+  - Each model seed uses its own random draw. Warm-up flows are changed too.
+  - The jitter keeps the average contact rate, so it tests regularity, not slower beaconing. The old test shifted each flow start by 0–30 s independently.
+  - **Reading, on mean recall over folds and seeds:** a feature set is **robust** to a condition if it keeps at least 90% of its clean recall, **fragile** if it keeps less than 50%, otherwise **weakened**. The limits are judgement calls fixed here. The lowest fold is always reported next to the mean.
+- **Threats:** the attacks are simulated on flow records, not run by real malware; the attacker does not adapt to the model; packets beyond the 30 listed per flow are not padded (0.4% of botnet flows reach 30); connections are not re-cut by the exporter's timeouts after jitter. The TLS part of RQ2 stays out of scope (D-02).
+- **Status:** Accepted (2026-12-24), before any corrected RQ2 score was computed.
+
+### D-23 · Results of the RQ2 rerun
+- **Decision:** These results replace the RQ2 results of the original pipeline (`reports/original_pipeline/rq2_*.csv`), which must not be cited. No rule of D-22 was changed after scoring.
+- **Evidence:** `src/evaluation/rq2.py`; `reports/results/rq2_*`. **Control passed:** the clean condition reproduces the saved recall of all 100 runs exactly, also when the flows pass through both attack functions at strength zero.
+- **1. Delay (mean over seeds, 32 captures):**
+
+  | Feature set | Median time to first alarm | ≤ 1 min | ≤ 5 min | ≤ 15 min | ≤ 60 min | Ever |
+  |---|---|---|---|---|---|---|
+  | V1 | 2.2 s | 26.4 | 27.0 | 27.0 | 28.0 | 29.8 |
+  | V1+V2 | 3.9 s | 27.2 | 27.8 | 28.2 | 29.6 | 31.0 |
+  | V1+V3 | 5.5 s | 26.0 | 27.2 | 29.0 | 30.0 | 32.0 |
+  | V1+V2+V3 | 9.7 s | 25.0 | 28.4 | 29.0 | 30.6 | 32.0 |
+
+  - Most captures raise an alarm within a minute for every feature set. V3 does not have to wait for its 15-minute look-back to fill.
+  - "Ever" is weak evidence: on `15-u10` and `6-u8_2` recall is at most 2.7%, so first alarms there (minutes to days) may be chance.
+  - Exploratory: in the first minute of a capture, recall is 0.753 for V1 and 0.689 for V1+V3; between 1 and 5 minutes it is 0.895 and 0.928 (captures weighted equally).
+- **2. Cost (Apple M5, one thread, batch code):**
+
+  | | V1 | V2 | V3 |
+  |---|---|---|---|
+  | Extraction, µs per flow | 0.007 | 3.1 | 2.4 |
+  | State at peak, lower bound | 3.9 MB | + 10.3 MB | + 41.3 MB |
+
+  - Peak state in the block: 93,803 open flows; 2,376,473 flows and 413,391 host pairs inside the look-back. Open flows are undercounted because flows that began before the block are missing.
+  - Scoring takes 5.8–7.9 µs per flow for every feature set, more than extracting any view. Its order (V1 slowest) reflects the fitted trees, not the views.
+- **3. Evasion (recall at the frozen 0.1% cutoff, mean over folds and seeds; share of clean recall kept in brackets):**
+
+  | Condition | V1 | V1+V2 | V1+V3 | V1+V2+V3 |
+  |---|---|---|---|---|
+  | clean | 0.902 | 0.825 | 0.916 | 0.918 |
+  | `pad64` | 0.427 (47%) fragile | 0.339 (41%) fragile | 0.738 (81%) weakened | 0.590 (64%) weakened |
+  | `pad256` | 0.308 (34%) fragile | 0.183 (22%) fragile | 0.553 (60%) weakened | 0.288 (31%) fragile |
+  | `jitter20` | 0.902 (100%) robust | 0.825 (100%) robust | 0.952 (104%) robust | 0.918 (100%) robust |
+  | `jitter50` | 0.902 (100%) robust | 0.818 (99%) robust | 0.953 (104%) robust | 0.918 (100%) robust |
+  | `pad256+jitter50` | 0.313 (35%) fragile | 0.172 (21%) fragile | 0.562 (61%) weakened | 0.287 (31%) fragile |
+
+  Lowest fold:
+
+  | Condition | V1 | V1+V2 | V1+V3 | V1+V2+V3 |
+  |---|---|---|---|---|
+  | clean | 0.737 | 0.356 | 0.784 | 0.785 |
+  | `pad64` | 0.142 | 0.201 | 0.456 | 0.321 |
+  | `pad256` | 0.073 | 0.080 | 0.141 | 0.096 |
+  | `jitter20` | 0.737 | 0.356 | 0.784 | 0.785 |
+  | `jitter50` | 0.737 | 0.356 | 0.783 | 0.785 |
+  | `pad256+jitter50` | 0.073 | 0.082 | 0.141 | 0.096 |
+
+  - Padding is the serious attack. CC25 bot packets are tiny (median 2 bytes of data), so even 0–64 random bytes move them far from the training data.
+  - V1+V3 has the highest recall under padding, and beats V1 in all 5 folds at both strengths.
+  - Jitter with an unchanged average rate does not hide the bots. This does not cover long sleeps or slower beaconing.
+- **Exploratory, after seeing the results (seed 0):**
+  - V3's advantage under padding does **not** depend on `1-u4`: without it, V1 vs. V1+V3 is 0.442 vs. 0.743 (`pad64`) and 0.320 vs. 0.549 (`pad256`). V1+V3 is better on 25 and 23 of the 27 C2 groups. In the clean condition it is better on 7 and worse on 4.
+  - The rise of V1+V3 under jitter comes from fold 4 (0.800 to 0.980–0.986), the fold with `1-u4`. Cause: `[TBD]`.
+- **Consequences:** V3's clearest benefit on CC25 is robustness to padding, not clean recall. Its costs are the most memory of the three views and the false alarms on normal IoT devices (D-20). Because evasion was a secondary measure (D-12), this is a finding to confirm on other data, not a D-12 verdict.
+- **Threats:** as in D-22. One machine and one benign block for cost; batch code, not a streaming detector.
 - **Status:** Accepted (2026-12-24).
 
 ---

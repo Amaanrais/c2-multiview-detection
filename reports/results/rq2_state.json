@@ -1,0 +1,10 @@
+{
+ "block": "b1425_afternoon",
+ "tcp_flows": 3845383,
+ "peak_open_flows": 93803,
+ "peak_flows_in_lookback": 2376473,
+ "peak_pairs_in_lookback": 413391,
+ "V1_state_MB": 3.939726,
+ "V2_extra_state_MB": 10.31833,
+ "V3_extra_state_MB": 41.330696
+}
