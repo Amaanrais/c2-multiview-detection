@@ -1,112 +1,121 @@
-# Do More Views Help? Multi-View Botnet C2 Detection
+# Do More Views Help? Leakage-Controlled Evaluation of Passive Metadata Views for Botnet C2 Detection
 
-Code and results for a leakage-controlled study of which passive traffic views help detect botnet command-and-control (C2) traffic. Paper in preparation for **CIIT 2027**.
+Code and results for the paper *"Do More Views Help? A Leakage-Controlled Evaluation of Passive Metadata Views for Botnet Command-and-Control Detection"* (prepared for CIIT 2027).
 
-## What we test
-
-We compare three views of the same network flows, all without payloads, IPs or ports:
+We measure what packet sequences and multi-flow timing add to a flow-summary baseline when detecting botnet command-and-control (C2) traffic. No payloads are used, and IP addresses and ports are never model features.
 
 | View | What it sees | Features |
 |---|---|---|
-| **V1** Flow summary | packets, bytes, duration, TCP flags | 13 |
-| **V2** Packet sequence | sizes, directions and timing of the first 10 payload packets | 24 |
+| **V1** Flow summary | packets, bytes, duration, TCP flags | 12 |
+| **V2** Packet sequence | sizes, directions and timing of the first 10 data packets | 24 |
 | **V3** Multi-flow timing | how often the same host pair reconnects (15-minute look-back) | 7 |
 
-Models: LightGBM (3 seeds) and a Random Forest check.
+Every feature set uses the same LightGBM settings, the same 5 folds (disjoint by C2 server) and the same 5 seeds. Alarm thresholds are chosen on validation data.
 
-## Key findings
+## Main results
 
-> These findings come from the first pipeline (`notebooks/original_pipeline/c2_pipeline.ipynb`). It read some packet directions the wrong way round, so its V2 results are affected. The corrected v2 results are in [`docs/decision_log.md`](docs/decision_log.md) (D-17, D-18).
+Recall at a target false-positive rate (FPR) of 0.1%, mean over 5 folds and 5 seeds:
 
-- ROC-AUC is near-perfect for every view (0.997–0.999), so it can't tell them apart.
-- At strict false-positive rates, **timing (V3) helps**: recall at 0.01% FPR rises from 0.77 to 0.91.
-- **Packet sequences (V2) hurt on average** and make results unstable across seeds.
-- Which view rescues an **unseen family** depends on the family (Gafgyt: V2 or V3; Mirai: V3 only; Xorbot: all views).
-- One family (**Kaiji**) is missed by every view.
+| Feature set | CESNET-CC25 | Under 0–256 B padding | IoT-23, no retraining |
+|---|---|---|---|
+| V1 | 0.902 | 0.308 | 0.093 |
+| V1+V2 | 0.825 | 0.183 | 0.238 |
+| V1+V3 | 0.916 | **0.553** | 0.097 |
+| V1+V2+V3 | **0.918** | 0.288 | **0.476** |
+
+- Timing (V3) gives a small gain that depends largely on one C2 server. Its clearest benefit is robustness to padding.
+- Packet sequences (V2) give no clear gain on CESNET-CC25.
+- No feature set transfers reliably to IoT-23. The two sets with V3 also flag 26–32% of the flows from normal IoT devices.
+
+## Quick check without any data
+
+The metrics of all training runs are committed in `reports/results/`, so the verdicts and Figure 2 can be recomputed in a minute. You need [uv](https://docs.astral.sh/uv/), which also installs the pinned Python 3.13.
+
+```bash
+git clone https://github.com/Amaanrais/c2-multiview-detection.git
+cd c2-multiview-detection
+uv sync --locked      # exact package versions from uv.lock
+make evaluate         # verdicts and bootstrap intervals
+make figures          # Figure 2 -> reports/figures/fig2_evasion.pdf
+```
+
+## Full reproduction
+
+**Requirements:** macOS or Linux with `make`, `curl` and `tar`. The study ran on an Apple M5 with 24 GB of memory; smaller machines are untested. Steps 0–4 need about 25 GB of disk space. Step 5 needs about 25 GB more, plus Docker.
+
+Run the steps in this order:
+
+| Step | Command | What it does | Main output |
+|---|---|---|---|
+| 0 | `make download` | downloads CESNET-CC25 (15 GB), checks it and unpacks the botnet flows | `data/raw/cc25/` |
+| 1 | `make data` | filters, orients and splits the flows | `data/interim/cc25/flows.parquet` |
+| 2 | `make features` | computes V1, V2 and V3 | `data/processed/cc25/features.parquet` |
+| 3 | `make train` | trains 175 models (about 30 minutes of fitting time on the M5) | `models/`, `reports/results/runs/` |
+| 4 | `make evaluate` | applies the fixed decision rules | `reports/results/*.csv` |
+| 5 | `make external` | downloads IoT-23 (23 GB), exports its flows with ipfixprobe in Docker, scores the saved models | `reports/results/external_iot23.csv` |
+| 6 | `make rq2` | measures delay, cost and evasion with the saved models | `reports/results/rq2_*` |
+| 7 | `make figures` | draws Figure 2 | `reports/figures/fig2_evasion.pdf` |
+
+**Training checks itself.** The committed run files hold the published metrics. `make train` retrains each model and stops if a cutoff or metric differs from the published value by more than 1e-6. Other hardware can cause tiny numerical differences. If that happens, train into a new folder and compare the JSON files yourself:
+
+```bash
+uv run python -m src.modeling.train --out reports/my_run
+```
+
+Timings from `make rq2` depend on the machine and will differ from the paper.
+
+## Where the paper's numbers come from
+
+| In the paper | File | Code |
+|---|---|---|
+| RQ1: recall, FPR, PR-AUC, ROC-AUC | `reports/results/runs/*.json` | `src/modeling/train.py` |
+| RQ1: verdicts ("clear gain") | printed by `make evaluate` | `src/evaluation/judge.py` |
+| RQ1: recall per C2 server | `reports/results/c2_group_recall.csv` | `src/evaluation/bootstrap.py` |
+| RQ1: gain without one server | output cells of `notebooks/02_pipeline_v2.ipynb` | same notebook |
+| RQ1: transfer to IoT-23 | `reports/results/external_iot23.csv` | `src/evaluation/external_test.py` |
+| RQ2: delay | `reports/results/rq2_delay.csv` | `src/evaluation/rq2.py` |
+| RQ2: cost and state | `reports/results/rq2_cost.csv`, `rq2_state.json` | `src/evaluation/rq2.py` |
+| RQ2: evasion (Figure 2) | `reports/results/rq2_evasion.csv` | `src/evaluation/rq2.py`, `src/visualization/paper_figures.py` |
+
+Figure 1 is a drawing and is not generated by code.
+
+The analysis plan was written down before the pipeline v2 results existed. [`docs/decision_log.md`](docs/decision_log.md) records it, together with every later decision and correction. Codes such as `D-12` in the source refer to its entries.
 
 ## Data
 
-[CESNET-CC25](https://zenodo.org/records/16753890): 32 botnet captures plus a contiguous 2-million-flow benign block (about 18.6 minutes). The data is **not included**; the notebook downloads it.
+The datasets are not included. Both are public, and the commands above download them from their authors:
 
-## Evaluation controls
+- **[CESNET-CC25 IP flows](https://zenodo.org/records/16753890):** 160,745 botnet flows from 32 captures, plus benign flows from an ISP backbone.
+- **[IoT-23](https://www.stratosphereips.org/datasets-iot23):** four captures with C2 traffic and two of normal devices, used only as an external test.
 
-- Folds disjoint by **C2 server**, not just by capture
-- No IP or port features, no fitted preprocessing
-- Direction token `--1` (botnet only) read as `+1` in pipeline v2, checked against the raw PCAPs (D-17)
-- Same 15-minute timing window for both classes
-- Thresholds set on benign scores at fixed FPRs (1%, 0.1%, 0.01%)
+Please cite the dataset authors if you use the data.
 
 ## Repository layout
 
-The project follows [Cookiecutter Data Science](https://cookiecutter-data-science.drivendata.org/). Where the template has one file per step, we have a folder of the same name.
-
 ```
-c2-detection/
-├── src/            <- all source code, one folder per pipeline step
+├── src/
 │   ├── config.py            <- every path and setting
-│   ├── dataset/             <- 1. raw data -> clean flows    (cc25.py, iot23.py)
-│   ├── features/            <- 2. flows -> features          (build.py, one file per view: v1, v2, v3)
-│   ├── modeling/            <- 3. train.py trains and saves models, predict.py uses saved models
-│   └── evaluation/          <- 4. metrics, verdicts, bootstrap, external test (report.py, external_test.py)
-├── data/                    <- git-ignored
-│   ├── raw/                 <- original downloads, never changed (cc25/, iot23/)
-│   ├── interim/             <- extracted and cleaned flows
-│   └── processed/           <- feature tables the models read
-├── models/                  <- git-ignored
-│   ├── lightgbm/            <- trained models, named <views>__r<round>__s<seed>.txt
-│   ├── predictions/         <- test scores of each model
-│   └── archive/             <- superseded models, kept for comparison
-├── notebooks/               <- exploration (00, 01) and the documented pipeline run (02)
-│   └── original_pipeline/   <- the first pipeline, kept as a record
-├── reports/
-│   ├── results/             <- metrics per run and result tables
-│   └── original_pipeline/   <- results of the first pipeline
-├── references/              <- data dictionary and problem framing
-├── docs/decision_log.md     <- every method decision and result
-├── Makefile                 <- the commands below
-└── pyproject.toml, uv.lock  <- dependencies, managed with uv
+│   ├── dataset/             <- download, cleaning, folds
+│   ├── features/            <- one file per view (V1, V2, V3)
+│   ├── modeling/            <- training and scoring
+│   ├── evaluation/          <- metrics, decision rules, external test, RQ2
+│   └── visualization/       <- Figure 2
+├── docker/ipfixprobe/       <- flow exporter for the IoT-23 test
+├── reports/results/         <- metrics behind the paper
+├── reports/figures/         <- figures of the paper
+├── notebooks/02_pipeline_v2.ipynb   <- documented run of the pipeline
+├── docs/decision_log.md     <- analysis plan and decisions
+├── references/              <- early planning notes and data dictionary
+├── data/, models/           <- created by the pipeline, not in Git
+└── Makefile, pyproject.toml, uv.lock
 ```
 
-### Where do I look?
-
-| I want to see... | File | Command |
-|---|---|---|
-| how raw data is cleaned | `src/dataset/cc25.py` | `make data` |
-| how features are computed | `src/features/v1_flow_summary.py`, `v2_sequence.py`, `v3_multiflow.py` | `make features` |
-| how models are trained | `src/modeling/train.py` | `make train` |
-| how a saved model scores flows | `src/modeling/predict.py` | `uv run python -m src.modeling.predict --help` |
-| how results are judged | `src/evaluation/report.py`, `judge.py` | `make evaluate` |
-| how the IoT-23 test works | `src/evaluation/external_test.py` | `make external` |
-| how delay, cost and evasion are measured | `src/evaluation/rq2.py` | `make rq2` |
-| paths and settings | `src/config.py` | |
-| why something was decided | `docs/decision_log.md` | |
-
-## Setup (uv)
-
-This project is managed with [uv](https://docs.astral.sh/uv/). Python version is pinned in `.python-version`.
-
-```bash
-uv sync                      # create .venv and install all dependencies (incl. dev group)
-uv run jupyter lab           # open the notebooks locally
-make help                    # list the pipeline commands
-```
-
-Add a dependency with `uv add <package>` (or `uv add --dev <package>` for tooling) so `pyproject.toml` and `uv.lock` stay in sync. Don't use `pip install` directly.
-
-## How to run
-
-**Google Colab (original workflow)**
-
-1. Open `notebooks/original_pipeline/c2_pipeline.ipynb` in Google Colab (CPU is enough).
-2. Run sections 1–6 to download the data and build the features (about 1 GB on Google Drive).
-3. After a restart, run section 7 (reload) and continue from there.
-
-Long cells save progress to Drive and resume after a disconnect.
-
-**Locally**
-
-Run `uv sync`, then open the notebook with `uv run jupyter lab`. Skip the `google.colab` Drive-mount cell and point the paths at `data/`. `notebooks/original_pipeline/cells.py` expects the intermediate parquet files (`features_v123.parquet`, `meta.parquet`, `fold.parquet`, `oof_scores.parquet`) in the working directory.
+**Not used in the paper:** `notebooks/00_eda_from_scratch.ipynb` is early data exploration. `notebooks/original_pipeline/` and `reports/original_pipeline/` hold the first version of the study. It read some packet directions the wrong way round, so do not cite its results.
 
 ## Authors
 
-Amar Kumar, Amaan Rais Shah
+Code by Amar Kumar Mandal and Amaan Rais Shah. For questions or problems, please open a GitHub issue.
+
+## Licence
+
+The code is released under the [MIT License](LICENSE). The datasets are not part of this repository and keep their own licences.

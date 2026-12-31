@@ -1,9 +1,11 @@
 # Data Dictionary — CESNET-CC25 Periodic Multiflow Dataset
 
+> **Not used in the paper.** This describes the CESNET-CC25 *periodic multiflow* release, which was only looked at during early data exploration.
+
 **Source:** CESNET-CC25 Periodic Multiflow Time-Series Features (`zenodo.16753981`, Oškera et al., 2025)  
 **Extraction Pipeline:** `EnhancedDeCrypto` (Lomb–Scargle periodicity filter + statistical/spectral feature distillation)  
 **Working Slice (Phase 1):** Window $t = 1800\text{s}$ (30 min), minimum 10 netflows per dependency/time series  
-**Status:** Starter dictionary — **validated column names & types**; exact ranges, null/inf counts, and `*_value` / `difftimes_*` semantics to be finalized after running `notebooks/01_eda_periodic_multiflow.ipynb`.
+**Status:** Starter dictionary — **validated column names & types**; exact ranges, null/inf counts, and `*_value` / `difftimes_*` semantics were not finalized, because the paper does not use this release.
 
 ---
 
@@ -21,7 +23,7 @@
 
 > **Validation Status Legend:**  
 > * **Verified** — Confirmed directly from CSV headers, metadata files, or Oškera et al. (2025).  
-> * **To Verify in EDA** — Exact mathematical definition, sign convention, or empirical distribution to be confirmed via `01_eda_periodic_multiflow.ipynb` (and `EnhancedDeCrypto` source if needed).
+> * **To Verify in EDA** — Exact mathematical definition, sign convention, or empirical distribution not confirmed.
 
 ### A. Metadata & Target Columns (3 — Exclude from ML Features)
 | # | Column Name | Dtype (Parquet) | Role | Description | Validation Status | EDA Notes / Range |
@@ -100,4 +102,4 @@
 ---
 
 ## 4. Final Validated EDA Summary Table (`WINDOW = 1800s`)
-*Run Section 8 of `notebooks/01_eda_periodic_multiflow.ipynb` to generate and paste/export the validated 47-column summary table (dtype, null/NaN/inf counts, benign vs. botnet min/median/max, negative counts, and single-feature train AUC) here.*
+*Not generated, because the paper does not use this release.*

@@ -1,5 +1,7 @@
 # ML Problem Framing — Encrypted C2 Traffic Detection
 
+> **Early planning note, kept as a record.** The final study differs: it uses the CESNET-CC25 IP flows, three views and no TLS view. See the [README](../README.md) and the [decision log](../docs/decision_log.md).
+
 **Project:** Machine Learning for Detecting Encrypted Command-and-Control (C2) Traffic  
 **Course:** Application of Machine Learning in Information Security (M.S. Research)  
 **Status:** Living document — Phase 1 (Data Exploration)

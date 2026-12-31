@@ -6,7 +6,8 @@ training = everything else (botnet of the validation fold included, D-10).
 Each run writes one JSON of metrics to RESULTS/runs/, the botnet test scores to PREDICTIONS/ and the model to
 MODELS/, so the stage can be stopped and resumed: finished runs are skipped. If only the model is missing,
 the run is trained again, checked against the saved cutoffs, metrics and scores, and only the model is
-written; existing results are never overwritten.
+written; existing results are never overwritten. In a fresh clone the committed runs have no saved scores: then the
+cutoffs and metrics are checked, and the scores are written together with the model.
 
     python -m src.modeling.train                         # everything
     python -m src.modeling.train --rounds 0 --seeds 0 --benign-frac 0.05 --out /tmp/smoke
@@ -70,13 +71,13 @@ def check_sampling(booster: lgb.Booster, n_train: int, params: dict) -> float:
     return share
 
 
-def check_reproduced(rec: dict, saved: dict, scores: np.ndarray, saved_scores: np.ndarray, tol: float = 1e-6) -> None:
+def check_reproduced(rec: dict, saved: dict, scores: np.ndarray, saved_scores: np.ndarray | None, tol: float = 1e-6) -> None:
     """A retrained model must give the saved cutoffs, metrics and botnet test scores, or it is not the same model."""
     keys = [k for k in saved if k.startswith(("cutoff@", "recall@", "realised_fpr@")) or k in ("pr_auc", "roc_auc")]
     bad = [k for k in keys if abs(rec[k] - saved[k]) > tol]
     if any(rec[k] != saved[k] for k in ("features", "lgbm_params", "benign_frac", "n_train", "n_val_benign")):
         bad.append("setup")
-    if len(scores) != len(saved_scores) or np.abs(scores - saved_scores).max() > tol:
+    if saved_scores is not None and (len(scores) != len(saved_scores) or np.abs(scores - saved_scores).max() > tol):
         bad.append("botnet scores")
     if bad:
         raise RuntimeError(f"{rec['experiment']} r{rec['round']} s{rec['seed']} does not reproduce the saved run: {bad}")
@@ -138,15 +139,17 @@ def run(exp_names: list[str], rounds: list[int], seeds: list[int], benign_frac: 
                 run_id = f"{name}__r{k}__s{s}"
                 run_json, scores_file = runs_dir / f"{run_id}.json", scores_dir / f"{run_id}.parquet"
                 bot_scores = p_te[bot].astype(np.float32)
+                score_table = pl.DataFrame({"row": meta["row"].to_numpy()[te][bot], "score": bot_scores})
                 if run_json.exists():                      # results exist, model missing: verify, then save the model
-                    saved_scores = pl.read_parquet(scores_file)["score"].to_numpy()
+                    saved_scores = pl.read_parquet(scores_file)["score"].to_numpy() if scores_file.exists() else None
                     check_reproduced(rec, json.loads(run_json.read_text()), bot_scores, saved_scores)
+                    if saved_scores is None:
+                        score_table.write_parquet(scores_file)
                     save_model(booster, models_dir / f"{run_id}.txt", Xva[:50_000], p_va[:50_000])
                     print(f"r{k} s{s} {name:9s} reproduced, model saved ({t_train:.0f}s)", flush=True)
                     continue
                 save_model(booster, models_dir / f"{run_id}.txt", Xva[:50_000], p_va[:50_000])
-                pl.DataFrame({"row": meta["row"].to_numpy()[te][bot], "score": bot_scores}) \
-                  .write_parquet(scores_file)
+                score_table.write_parquet(scores_file)
                 run_json.write_text(json.dumps(rec, indent=1))
                 print(f"r{k} s{s} {name:9s} recall@0.1%={rec['recall@0.001']:.4f} "
                       f"realised_fpr={rec['realised_fpr@0.001']:.5f} pr_auc={rec['pr_auc']:.4f} "
